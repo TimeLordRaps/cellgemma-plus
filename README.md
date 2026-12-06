@@ -85,6 +85,11 @@ Evaluated on 12 unseen perturbations across **HepG2** (`PSMB5`, `TPT1`, `LYRM4`,
 
 * Zero-shot and multi-cell results are established on `PIE_replogle` (`K562`, `HepG2`, `Jurkat`, `RPE1` CRISPRi knockdowns). External small-molecule (`tahoe`, `sciplex`, `l1000`) and cytokine (`parse`, `dong`) benchmarks are not yet run in this repository.
 * On weak perturbations (`SLC1A5`, `DBF4`, `COPS3`), correlation stays near or below zero for all zero-LLM and LLM arms alike; `biokd` only stabilizes direct target silencing (`knockdown_remaining_fraction=0.20`) and should be left `None` for non-knockdown perturbations (drugs/cytokines).
+* **Independent rerun (2026-12-06, RTX 4090, unmodified `google/cellgemma-e4b`, repo at `e9bead2`, K562 `N=14`, `K=4`, 6,083 shared genes):** pooled Pearson reproduced to within about 0.003 of the table above (e.g. `wiener_biokd` `+0.3144` vs `+0.3132`; raw and mean-shift exact). The rerun drew its own stochastic `T=0.7` samples and seeded the two cohorts itself, so per-perturbation win counts differ: `wiener_biokd` won `14/14` vs raw there (table: `13/14`).
+* **`C1 → C2` win counts are fragile.** The "`6/6`" entries are against a single temperature-0.7 raw draw with margins as small as `+0.002` (`HAUS1`, `PALB2`); the independent rerun saw `4–5/6`, and against `mean_shift_baseline` the cached run itself is `4/6`. Treat `N=6` win counts as indicative only.
+* **`biokd` adds no off-target accuracy.** `wiener_zero_fit` and `wiener_biokd_zero_fit` have identical `DEG50 (Excl. Target)` (`+0.4536`); the `DEG50` gain from `biokd` comes entirely from the directly perturbed gene. Off-target gains over raw and mean-shift come from pseudobulk conditioning, the grammar, and Wiener shrinkage.
+* **The raw baseline is a single `T=0.7` draw**, a weak comparator; mean-shift alone beats it on `10/14`. "Wins vs Raw" is therefore less informative than the paired CIs.
+* **Not shipped:** the cached Stage-1 samples and the perturbation split manifest behind these tables, and the nested-LOO / cross-cell audit script. Until they are checked in, those rows are not reproducible from this repository alone.
 
 ---
 
