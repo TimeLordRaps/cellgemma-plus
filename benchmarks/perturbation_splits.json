@@ -1,0 +1,117 @@
+{
+  "schema_version": "cellgemma_plus_splits_v1",
+  "dataset": "arcinstitute/PIE_replogle_nadig_essential",
+  "splits_repository": "arcinstitute/PIE_splits",
+  "model_id": "google/cellgemma-e4b",
+  "common_gene_count": 6083,
+  "cohorts": {
+    "k562_discovery_c1": {
+      "cell_line": "k562",
+      "split_file_rel": "replogle_wdataset/unseen_ctx_pert/k562/test.json",
+      "split_key": "replogle.k562",
+      "cohort_offset": 0,
+      "exclude_perts": [],
+      "max_new_tokens": 512,
+      "k_ensemble": 4,
+      "perturbations": [
+        "AQR",
+        "TCP1",
+        "COPS3",
+        "AIFM1",
+        "PRMT5",
+        "MRPS35",
+        "GTF3C1",
+        "BUB1"
+      ],
+      "seeds": {
+        "raw_t0p7": 101,
+        "raw_greedy": 201,
+        "pb_fsm_greedy": 301,
+        "pb_fsm_k4_start": 401
+      }
+    },
+    "k562_confirmatory_c2": {
+      "cell_line": "k562",
+      "split_file_rel": "replogle_wdataset/unseen_ctx_pert/k562/test.json",
+      "split_key": "replogle.k562",
+      "cohort_offset": 20,
+      "exclude_perts": [
+        "AQR",
+        "TCP1",
+        "COPS3",
+        "AIFM1",
+        "PRMT5",
+        "MRPS35",
+        "GTF3C1",
+        "BUB1"
+      ],
+      "max_new_tokens": 512,
+      "k_ensemble": 4,
+      "perturbations": [
+        "SMC3",
+        "PLK4",
+        "HAUS1",
+        "USP37",
+        "PALB2",
+        "RAC3"
+      ],
+      "seeds": {
+        "raw_t0p7": 101,
+        "raw_greedy": 201,
+        "pb_fsm_greedy": 301,
+        "pb_fsm_k4_start": 401
+      }
+    },
+    "k562_budget_2048": {
+      "cell_line": "k562",
+      "split_file_rel": "replogle_wdataset/unseen_ctx_pert/k562/test.json",
+      "split_key": "replogle.k562",
+      "max_new_tokens": 2048,
+      "k_ensemble": 4,
+      "perturbations": [
+        "AQR",
+        "SMC3",
+        "BUB1",
+        "USP37"
+      ],
+      "seeds": {
+        "raw_t0p7": 1101,
+        "pb_fsm_k4_start": 1401
+      }
+    },
+    "cross_cell_transfer": {
+      "split_file_rel": "replogle_xdataset/test_unseen.json",
+      "split_key_prefix": "replogle.",
+      "max_new_tokens": 512,
+      "k_ensemble": 4,
+      "n_perts_per_cell": 4,
+      "datasets": {
+        "hepg2": [
+          "PSMB5",
+          "TPT1",
+          "LYRM4",
+          "SLC1A5"
+        ],
+        "jurkat": [
+          "BUD13",
+          "GTPBP4",
+          "DBF4",
+          "SLC1A5"
+        ],
+        "rpe1": [
+          "PSMB3",
+          "BTF3",
+          "UBR4",
+          "SLC1A5"
+        ]
+      }
+    }
+  },
+  "fixed_default_hyperparameters": {
+    "effective_len_floor": 550,
+    "wiener_tau": 1.0,
+    "residual_weight": 0.5,
+    "knockdown_remaining_fraction_alpha": 0.2,
+    "ridge_alpha": 2.0
+  }
+}

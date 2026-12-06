@@ -16,8 +16,8 @@ Without modifying a single checkpoint weight of `google/cellgemma-e4b`, `cellgem
    Replaces sparse single-cell `cell_idx=0` inputs (`0.9273` Pearson with experimental K562 control means) with the arithmetic mean of per-cell `log1p(CP10k)` expression values (`0.9971` Pearson with K562 control means; note this averages `log1p` profiles rather than taking `log1p` of mean raw counts), stabilizing top-1,000 `Source:` and `Mean Global prediction:` prompt rankings and transferring directly across cell types from external control matrices (recording `coverage=k/n` in provenance with optional `max_missing_fraction`).
 2. **O(1) GPU Incremental 5-State Non-Repeating Grammar Mask (`ConstrainedStepProcessor`):**
    Enforces valid `+GENE` / `-GENE` syntax and clears already-emitted gene IDs from a pre-unpacked `[batch, vocab]` GPU boolean mask at zero net wall-time overhead (`-0.7%` vs unconstrained at `batch=4 x 512`), eliminating duplicate gene emissions, opposite-sign contradictions, out-of-panel tokens, and infinite repeat loops at `2048` tokens (intervenes up to `193–270` times per run). Supports `verifier-standard` (`verifier.constraints`) traces or falls back automatically to pure eager PyTorch.
-3. **Empirical-Bayes Wiener SNR Shrinkage + Truncation Compensation (`reconstruct_wiener_ensemble` — Zero Fitted Parameters):**
-   Samples `K` constrained trajectories in one batched pass and applies per-gene shrinkage in residual space:
+3. **Empirical-Bayes Wiener SNR Shrinkage + Truncation Compensation (`reconstruct_wiener_ensemble` — Zero Regression Weights):**
+   Samples `K` constrained trajectories in one batched pass and applies per-gene shrinkage in residual space (still relying on `google/cellgemma-e4b`'s pretrained `ExpressionDecoder` and `mean_delta_global.json`, plus Cohort-1-informed fixed heuristic defaults below):
    $$\hat{r}_i^{\text{wiener}} = \mu_i \cdot \frac{\mu_i^2}{\mu_i^2 + \tau \sigma_i^2 + \epsilon}$$
    paired with `effective_len_floor=550` when truncated (`512` tokens). High-consensus genes stay intact while Monte Carlo tail noise shrinks cleanly toward the prior.
 4. **Biophysical CRISPRi Mass-Action Target Prior (`compute_biophysical_kd_delta` — Optional for Genetic Knockdowns):**
@@ -89,7 +89,7 @@ Evaluated on 12 unseen perturbations across **HepG2** (`PSMB5`, `TPT1`, `LYRM4`,
 * **`C1 → C2` win counts are fragile.** The "`6/6`" entries are against a single temperature-0.7 raw draw with margins as small as `+0.002` (`HAUS1`, `PALB2`); the independent rerun saw `4–5/6`, and against `mean_shift_baseline` the cached run itself is `4/6`. Treat `N=6` win counts as indicative only.
 * **`biokd` adds no off-target accuracy.** `wiener_zero_fit` and `wiener_biokd_zero_fit` have identical `DEG50 (Excl. Target)` (`+0.4536`); the `DEG50` gain from `biokd` comes entirely from the directly perturbed gene. Off-target gains over raw and mean-shift come from pseudobulk conditioning, the grammar, and Wiener shrinkage.
 * **The raw baseline is a single `T=0.7` draw**, a weak comparator; mean-shift alone beats it on `10/14`. "Wins vs Raw" is therefore less informative than the paired CIs.
-* **Not shipped:** the cached Stage-1 samples and the perturbation split manifest behind these tables, and the nested-LOO / cross-cell audit script. Until they are checked in, those rows are not reproducible from this repository alone.
+* **Reproducibility bundle included:** exact cohort definitions ([`benchmarks/perturbation_splits.json`](benchmarks/perturbation_splits.json)), cached Stage-1 trajectories ([`benchmarks/stage1_replay_cache.json`](benchmarks/stage1_replay_cache.json)), and the unified audit script ([`scripts/reproduce_benchmarks.py`](scripts/reproduce_benchmarks.py)) are checked into this repository. Passing `--pie-dir` and `--model-dir` reproduces all four tables (`K562 N=14`, `C1 → C2`, `2048t`, `Cross-Cell N=12`), `DEG50 (Excl. Target)`, paired bootstrap CIs, and `Nested LOO-CV` bit-consistently against `sample_benchmark.json` in seconds on CPU (pass `--live` on GPU to re-sample fresh Stage-1 draws instead of replaying cache). Note that `0 fit` denotes zero learned regression weights rather than zero dependencies—`wiener_zero_fit` still loads `google/cellgemma-e4b`'s pretrained `ExpressionDecoder` / `mean_delta_global.json` and uses fixed Cohort-1-informed defaults separately verified under strict Nested LOO-CV.
 
 ---
 
@@ -124,6 +124,16 @@ print(res.prediction.reconstruction.predicted_lfc[:10])
 Reproduce benchmarks:
 
 ```bash
+# Offline manifest & replay bundle sanity check (no external data/weights required):
+python scripts/reproduce_benchmarks.py --check-bundle-only
+
+# Full audit of all 4 tables, DEG50 (Excl. Target), 10,000-resample paired CIs & Nested LOO-CV (CPU Stage-1 replay):
+python scripts/reproduce_benchmarks.py \
+  --pie-dir /path/to/pie_replogle/preprocessed \
+  --model-dir /path/to/cellgemma-e4b \
+  --verify-against-bundle
+
+# Live GPU rerun of Stage-1 generation + evaluation on single K562 split:
 cellgemma-plus-bench \
   --model-dir /path/to/cellgemma-e4b \
   --pie-dir /path/to/pie_replogle/preprocessed \
