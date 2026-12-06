@@ -41,6 +41,13 @@ hf = [
 verifier = [
   "verifier-standard>=1.0.0",
 ]
+chem = [
+  "rdkit>=2024.3",
+  "pyscf>=2.6",
+  "qiskit>=1.2",
+  "qiskit-aer>=0.15",
+  "scipy>=1.11",
+]
 dev = [
   "pytest>=8.0",
 ]
