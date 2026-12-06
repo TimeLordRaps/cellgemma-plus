@@ -1,0 +1,16 @@
+cellgemma-plus
+Copyright 2026 TimeLordRaps
+
+This software is an independent inference, constrained decoding, and empirical
+Bayes shrinkage toolkit designed to wrap google/cellgemma-e4b. It is not
+affiliated with, maintained by, or endorsed by Google DeepMind.
+
+Upstream model & benchmark attributions:
+- google/cellgemma-e4b (Apache-2.0): Stage-1 prompt formatting, Stage-2
+  ExpressionDecoder architecture, and dataset decoder weights are loaded from
+  user-supplied or Hugging Face google/cellgemma-e4b checkpoints.
+- arcinstitute/PIE_replogle_nadig_essential and arcinstitute/PIE_splits:
+  External public Perturb-seq benchmark datasets supported by the reproduction
+  script (downloaded separately by the user).
+- verifier-standard (Apache-2.0, optional): Constraint bitmask application and
+  trace structures integrate with verifier.constraints when installed.

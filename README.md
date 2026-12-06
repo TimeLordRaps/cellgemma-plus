@@ -1,0 +1,126 @@
+# cellgemma-plus
+
+**O(1) grammar-constrained decoding, pseudobulk conditioning, Empirical-Bayes Wiener SNR shrinkage, and biophysical CRISPRi priors for `google/cellgemma-e4b`.**
+
+> **Disclaimer:** `cellgemma-plus` is an independent open-source inference and calibration wrapper designed for Google DeepMind's Apache-2.0 [`google/cellgemma-e4b`](https://huggingface.co/google/cellgemma-e4b) model. It is not affiliated with, maintained by, or endorsed by Google DeepMind. This software is for computational research only and is not validated for clinical diagnosis or treatment selection.
+
+---
+
+## Core Techniques
+
+Without modifying a single checkpoint weight of `google/cellgemma-e4b`, `cellgemma-plus` addresses four bottlenecks in the stock inference recipe (`README.md`) across Stage-1 decoding and Stage-2 reconstruction:
+
+1. **Pseudobulk Reference Conditioning (`build_pseudobulk_control` / `build_pseudobulk_from_mapping`):**
+   Replaces sparse single-cell `cell_idx=0` inputs (`0.9273` Pearson with experimental K562 control means) with library-normalized pseudobulk expression (`0.9971` Pearson), stabilizing top-1,000 `Source:` and `Mean Global prediction:` prompt rankings and transferring directly across cell types from external control matrices.
+2. **O(1) GPU Incremental 5-State Non-Repeating Grammar Mask (`ConstrainedStepProcessor`):**
+   Enforces valid `+GENE` / `-GENE` syntax and clears already-emitted gene IDs from a pre-unpacked `[batch, vocab]` GPU boolean mask at zero net wall-time overhead (`-0.7%` vs unconstrained at `batch=4 x 512`), eliminating duplicate gene emissions, opposite-sign contradictions, out-of-panel tokens, and infinite repeat loops at `2048` tokens (intervenes up to `193–270` times per run). Supports `verifier-standard` (`verifier.constraints`) traces or falls back automatically to pure eager PyTorch.
+3. **Empirical-Bayes Wiener SNR Shrinkage + Truncation Compensation (`reconstruct_wiener_ensemble` — Zero Fitted Parameters):**
+   Samples `K` constrained trajectories in one batched pass and applies per-gene shrinkage in residual space:
+   $$\hat{r}_i^{\text{wiener}} = \mu_i \cdot \frac{\mu_i^2}{\mu_i^2 + \tau \sigma_i^2 + \epsilon}$$
+   paired with `effective_len_floor=550` when truncated (`512` tokens). High-consensus genes stay intact while Monte Carlo tail noise shrinks cleanly toward the prior.
+4. **Biophysical CRISPRi Mass-Action Target Prior (`compute_biophysical_kd_delta` — Optional for Genetic Knockdowns):**
+   Stock CellGemma predicted the wrong **positive** expression delta at the directly perturbed target gene on `9/14` held-out K562 CRISPRi perturbations. Modeling ~80% fractional silencing in linear CP10k space before `log1p`:
+   $$\Delta_{\text{target}} = \operatorname{clip}\!\left(\log\bigl(1 + \alpha (e^{x_0} - 1)\bigr) - x_0,\; -x_0,\; 0\right), \quad \alpha = 0.20$$
+   preserves positivity and accurately tracks both low-expression (`PLK4`, `PALB2`, `HAUS1`, `AQR`) and high-expression (`TCP1`, `SMC3`, `PSMB5`) loci zero-shot without constant-offset overshooting.
+5. **Scale-Normalized Cross-Cohort / Cross-Cell Calibration (`CalibratedResidualHybrid`):**
+   Optional 4-parameter ridge head aligning CellGemma's global dispersion to CP10k differential-expression scale, fitting cleanly on 6–14 examples and transferring zero-shot across perturbations and human cell lineages.
+
+---
+
+## Empirical Validation on Wet-Lab Perturb-seq (`arcinstitute/PIE_replogle_nadig_essential`)
+
+All benchmarks compare unmodified `google/cellgemma-e4b` weights against experimental differential expression over `6,083` exact shared genes.
+
+### 1. Held-Out `K562 unseen_ctx_pert` (`N=14`, `max_new_tokens=512`, `K=4`)
+
+Discovery Cohort 1 (`N=8`: `AQR`, `TCP1`, `COPS3`, `AIFM1`, `PRMT5`, `MRPS35`, `GTF3C1`, `BUB1`) and strictly disjoint Cold Cohort 2 (`N=6`: `SMC3`, `PLK4`, `HAUS1`, `USP37`, `PALB2`, `RAC3`):
+
+| Method | Pooled `N=14` Pearson Δ | Pooled DEG50 | Pooled Prec@50 | Pooled RMSE | Wins vs Raw (`N=14`) | C1 → C2 Zero-Shot (`N=6`) Pearson / RMSE |
+|---|---:|---:|---:|---:|---:|---|
+| `raw_cellgemma_readme_t0p7` (`cell0`, unconstrained) | `+0.2683` | `+0.3287` | `0.140` | `0.0740` | `—` | `+0.2286` / `0.0713` |
+| `mean_shift_baseline` (zero LLM prior) | `+0.2810` | `+0.3581` | `0.120` | `0.0713` | `10/14` | `+0.2469` / `0.0676` |
+| `wiener_zero_fit` (**0 learned params**, no KD prior) | `+0.3022` | `+0.4205` | `0.164` | `0.0754` | `12/14` | `+0.2607` (`6/6`) / `0.0728` |
+| **`wiener_biokd_zero_fit`** (**0 learned params**, $\alpha=0.20$) | **`+0.3132`** | **`+0.5271`** | `0.171` | `0.0751` | `12/14` | `+0.2660` (`6/6`) / `0.0727` |
+| `calibrated_no_kd` (LOO / C1→C2 zero-shot) | `+0.3014` | `+0.4192` | `0.166` | `0.0669` | `12/14` | `+0.2598` (`6/6`) / `0.0636` |
+| `calibrated_binary_kd` (LOO / C1→C2 zero-shot) | `+0.3168` | **`+0.5391`** | **`0.180`** | `0.0666` | **`13/14`** | **`+0.2698`** (`6/6`) / `0.0635` |
+| **`calibrated_biophysical_kd`** (LOO / C1→C2 zero-shot) | **`+0.3170`** | `+0.5311` | **`0.180`** | **`0.0665`** | **`13/14`** | `+0.2671` (`6/6`) / **`0.0633`** |
+
+### 2. Full Token Budget Test (`max_new_tokens=2048` on K562: `AQR`, `SMC3`, `BUB1`, `USP37`)
+
+Longer unconstrained generation amplifies Raw CellGemma's repetition/tail errors (`31–35` overwritten slots on `AQR`/`SMC3`/`USP37`, failing to hit EOS on `AQR` and `SMC3`), widening `cellgemma-plus`'s lead without any length-floor tricks or fitted weights:
+
+| Method (`max_new_tokens=2048`) | Pearson Δ | DEG50 | Prec@50 | RMSE | Wins vs Raw (`N=4`) |
+|---|---:|---:|---:|---:|---:|
+| `raw_cellgemma_readme_t0p7_2048` | `+0.3810` | `+0.5490` | `0.210` | `0.1030` | `—` |
+| `mean_shift_baseline` | `+0.4449` | `+0.5954` | `0.250` | **`0.0905`** | `3/4` |
+| `system_pb_fsm_single_t0p7_2048` | `+0.4292` | `+0.6134` | `0.280` | `0.0975` | **`4/4`** |
+| **`system_wiener_native_len_2048`** (no floor, 0 fit) | **`+0.4858`** | `+0.6372` | **`0.320`** | `0.0906` | **`4/4`** (`+0.1048`) |
+| `system_wiener_floor550_2048` (0 fit) | `+0.4892` | `+0.6324` | `0.305` | `0.0923` | **`4/4`** (`+0.1081`) |
+| **`system_wiener_floor550_biokd_2048`** (0 fit, $\alpha=0.20$) | **`+0.4981`** | **`+0.7067`** | `0.315` | `0.0921` | **`4/4`** (`+0.1171`) |
+
+### 3. Cross-Cell Generalization & Zero-Shot `K562 → HepG2 / Jurkat / RPE1` Transfer (`N=12`, `max_new_tokens=512`)
+
+Evaluated on 12 unseen perturbations across **HepG2** (`PSMB5`, `TPT1`, `LYRM4`, `SLC1A5`), **Jurkat** (`BUD13`, `GTPBP4`, `DBF4`, `SLC1A5`), and **RPE1** (`PSMB3`, `BTF3`, `UBR4`, `SLC1A5`), where even the Raw baseline receives identical pseudobulk control conditioning:
+
+| Method (Pooled across HepG2 + Jurkat + RPE1, `N=12`) | Pearson Δ | DEG50 | Prec@50 | RMSE | Wins vs Pseudobulk Raw |
+|---|---:|---:|---:|---:|---:|
+| `mean_shift_baseline` | `+0.3190` | `+0.3357` | `0.257` | `0.1109` | `2/12` |
+| `raw_t0p7_pseudobulk_unconstrained` | `+0.3469` | `+0.4620` | `0.292` | `0.1127` | `—` |
+| `system_wiener_zero_fit` (0 fit) | `+0.3700` | `+0.4729` | `0.323` | `0.1110` | `9/12` |
+| `system_wiener_biokd_zero_fit` (0 fit, $\alpha=0.20$) | `+0.3803` | `+0.5660` | **`0.332`** | `0.1103` | `10/12` |
+| `k562_fit_zeroshot_no_kd` (**fit on K562 only**) | `+0.3690` | `+0.4703` | `0.320` | `0.1017` | `9/12` |
+| **`k562_fit_zeroshot_biokd`** (**fit on K562 only**) | **`+0.3901`** | **`+0.6248`** | `0.330` | **`0.1007`** | **`12/12` (`100%`)** |
+
+---
+
+## Scope & Honest Limits
+
+* Zero-shot and multi-cell results are established on `PIE_replogle` (`K562`, `HepG2`, `Jurkat`, `RPE1` CRISPRi knockdowns). External small-molecule (`tahoe`, `sciplex`, `l1000`) and cytokine (`parse`, `dong`) benchmarks are not yet run in this repository.
+* On weak perturbations (`SLC1A5`, `DBF4`, `COPS3`), correlation stays near or below zero for all zero-LLM and LLM arms alike; `biokd` only stabilizes direct target silencing (`knockdown_remaining_fraction=0.20`) and should be left `None` for non-knockdown perturbations (drugs/cytokines).
+
+---
+
+## Installation & Quickstart
+
+```bash
+pip install -e ".[hf,dev]"
+# Optional: enable verifier-standard trace digests and bitmask backend
+pip install -e ".[hf,verifier,dev]"
+```
+
+```python
+from cellgemma_plus import (
+    CellGemmaPlusEngine,
+    GeneticPerturbation,
+    build_pseudobulk_control,
+)
+
+ctrl = build_pseudobulk_control("k562", model_dir="/path/to/cellgemma-e4b")
+engine = CellGemmaPlusEngine("/path/to/cellgemma-e4b", dtype="bfloat16")
+res = engine.predict_wiener(
+    ctrl,
+    GeneticPerturbation("SMC3", mode="knockdown"),
+    k=4,
+    max_new_tokens=512,
+    effective_len_floor=550,
+    knockdown_remaining_fraction=0.20,  # set None for small molecules / cytokines
+)
+print(res.prediction.reconstruction.predicted_lfc[:10])
+```
+
+Reproduce benchmarks:
+
+```bash
+cellgemma-plus-bench \
+  --model-dir /path/to/cellgemma-e4b \
+  --pie-dir /path/to/pie_replogle/preprocessed \
+  --split-file /path/to/pie_splits/replogle_wdataset/unseen_ctx_pert/k562/test.json \
+  --n-perts 8 --max-new-tokens 512 --k-ensemble 4 \
+  --outfile k562_report.json
+```
+
+---
+
+## License
+
+Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

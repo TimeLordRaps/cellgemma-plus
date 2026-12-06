@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cellgemma-plus"
+version = "0.1.0"
+description = "Constrained decoding, pseudobulk conditioning, and Wiener SNR shrinkage for CellGemma perturbation prediction."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{name = "TimeLordRaps"}]
+keywords = [
+  "biology",
+  "perturb-seq",
+  "single-cell",
+  "constrained-decoding",
+  "empirical-bayes",
+  "cellgemma",
+]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+  "numpy>=1.24",
+  "torch>=2.1",
+  "safetensors>=0.4",
+]
+
+[project.optional-dependencies]
+hf = [
+  "transformers>=4.45",
+  "huggingface_hub>=0.24",
+  "accelerate>=0.30",
+]
+verifier = [
+  "verifier-standard>=1.0.0",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+cellgemma-plus-bench = "cellgemma_plus.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["cellgemma_plus*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
