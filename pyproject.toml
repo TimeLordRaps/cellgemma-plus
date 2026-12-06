@@ -60,5 +60,6 @@ where = ["src"]
 include = ["cellgemma_plus*"]
 
 [tool.pytest.ini_options]
+markers = ["slow: synthetic harness controls that take about 20-40 s"]
 pythonpath = ["src"]
 testpaths = ["tests"]
