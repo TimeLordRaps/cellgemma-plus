@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -265,3 +265,181 @@ def evaluate_leave_one_out_hybrid(
         )
         models.append(model)
     return preds, tuple(models)
+
+
+def _zero_fit_lfc_single(
+    ctrl_64: np.ndarray,
+    ms_64: np.ndarray,
+    wiener_res_64: np.ndarray,
+    target_idx: Optional[int],
+    *,
+    residual_weight: float,
+    kd_alpha: Optional[float],
+) -> np.ndarray:
+    """Compute exact zero-fit LFC prediction matching reconstruct_wiener_ensemble."""
+    pred_expr = np.maximum(0.0, ctrl_64 + ms_64 + float(residual_weight) * wiener_res_64)
+    if target_idx is not None and kd_alpha is not None:
+        x0 = float(ctrl_64[int(target_idx)])
+        kd = float(compute_biophysical_kd_delta(x0, remaining_fraction=float(kd_alpha)))
+        pred_expr[int(target_idx)] = max(0.0, x0 + kd)
+    return (pred_expr - ctrl_64).astype(np.float64)
+
+
+def evaluate_nested_loo_audit(
+    *,
+    control_expression: np.ndarray,
+    mean_shifts: np.ndarray,
+    wiener_residuals_by_config: Mapping[Tuple[Optional[int], float], np.ndarray],
+    observed_deltas: np.ndarray,
+    target_indices: Sequence[Optional[int]],
+    residual_weights: Sequence[float] = (0.25, 0.5, 0.75, 1.0),
+    kd_alphas: Sequence[float] = (0.10, 0.15, 0.20, 0.25, 0.30, 0.40),
+    cal_alphas: Sequence[float] = (0.15, 0.20, 0.25, 0.30),
+    ridge_alphas: Sequence[float] = (0.5, 2.0, 8.0),
+) -> Dict[str, Any]:
+    """Run strictly leak-free Nested Leave-One-Out tuning for zero-fit and calibrated arms.
+
+    Each outer fold ``te_idx`` selects hyperparameters solely from the ``n - 1`` training
+    perturbations: zero-fit picks ``(floor, tau, residual_weight, kd_alpha)`` by training-fold
+    mean Pearson, while calibrated picks ``(floor, tau, cal_alpha, ridge_alpha)`` via inner
+    leave-one-out ridge solves before fitting the outer fold model.
+    """
+    obs_64 = np.asarray(observed_deltas, dtype=np.float64)
+    n_perts, n_genes = obs_64.shape
+    if n_perts < 3:
+        raise ValueError("Need at least 3 perturbations for nested Leave-One-Out audit")
+    if len(target_indices) != n_perts:
+        raise ValueError(f"target_indices length {len(target_indices)} != n_perts {n_perts}")
+    if not wiener_residuals_by_config:
+        raise ValueError("wiener_residuals_by_config must be non-empty")
+
+    ctrl_32 = np.asarray(control_expression, dtype=np.float32)
+    ctrl_64 = ctrl_32.astype(np.float64)
+    ms_arr = np.asarray(mean_shifts, dtype=np.float64)
+    ms_64 = np.broadcast_to(ms_arr[None, :], (n_perts, n_genes)) if ms_arr.ndim == 1 else ms_arr
+    ms_32 = ms_arr.astype(np.float32)
+
+    # Precompute zero-fit per-perturbation Pearson scores over each grid cell.
+    zf_pearsons: Dict[Tuple[Optional[int], float, float, float], np.ndarray] = {}
+    for (fl, tau), w_raw in wiener_residuals_by_config.items():
+        w_64 = np.asarray(w_raw, dtype=np.float64)
+        for rw in residual_weights:
+            for alp in kd_alphas:
+                scores = np.empty(n_perts, dtype=np.float64)
+                for i in range(n_perts):
+                    pred_i = _zero_fit_lfc_single(
+                        ctrl_64,
+                        ms_64[i],
+                        w_64[i],
+                        target_indices[i],
+                        residual_weight=float(rw),
+                        kd_alpha=float(alp),
+                    )
+                    scores[i] = safe_pearson(pred_i, obs_64[i])
+                zf_pearsons[(fl, float(tau), float(rw), float(alp))] = scores
+
+    # Precompute per-perturbation 4x4 Gram statistics for fast inner-LOO calibration search.
+    ones_g = np.ones(n_genes, dtype=np.float64)
+    cal_gram_cache: Dict[
+        Tuple[Optional[int], float, float, float],
+        Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    ] = {}
+    for (fl, tau), w_raw in wiener_residuals_by_config.items():
+        w_64 = np.asarray(w_raw, dtype=np.float64)
+        for alp_c in cal_alphas:
+            kd_mat = build_knockdown_prior_matrix(
+                ctrl_32, target_indices, mode="biophysical", remaining_fraction=float(alp_c)
+            ).astype(np.float64)
+            g_per = np.zeros((n_perts, 4, 4), dtype=np.float64)
+            rhs_per = np.zeros((n_perts, 4), dtype=np.float64)
+            sq_per = np.zeros((n_perts, 4), dtype=np.float64)
+            for i in range(n_perts):
+                x_i = np.column_stack((ones_g, ms_64[i], w_64[i], kd_mat[i]))
+                g_per[i] = x_i.T @ x_i
+                rhs_per[i] = x_i.T @ obs_64[i]
+                sq_per[i] = np.mean(x_i ** 2, axis=0)
+            for r_alp in ridge_alphas:
+                cal_gram_cache[(fl, float(tau), float(alp_c), float(r_alp))] = (
+                    g_per,
+                    rhs_per,
+                    sq_per,
+                    w_64,
+                    kd_mat,
+                )
+
+    zf_preds = np.zeros((n_perts, n_genes), dtype=np.float32)
+    zf_choices: List[Tuple[Optional[int], float, float, float]] = []
+    cal_preds = np.zeros((n_perts, n_genes), dtype=np.float32)
+    cal_choices: List[Tuple[Optional[int], float, float, float]] = []
+    cal_models: List[CalibratedResidualHybrid] = []
+
+    for te_idx in range(n_perts):
+        tr_idx = [j for j in range(n_perts) if j != te_idx]
+
+        best_zf = max(
+            zf_pearsons.keys(),
+            key=lambda cfg: float(np.mean(zf_pearsons[cfg][tr_idx])),
+        )
+        zf_choices.append(best_zf)
+        fl_z, tau_z, rw_z, alp_z = best_zf
+        w_z_mat = np.asarray(wiener_residuals_by_config[(fl_z, tau_z)], dtype=np.float64)
+        zf_preds[te_idx] = _zero_fit_lfc_single(
+            ctrl_64,
+            ms_64[te_idx],
+            w_z_mat[te_idx],
+            target_indices[te_idx],
+            residual_weight=rw_z,
+            kd_alpha=alp_z,
+        ).astype(np.float32)
+
+        best_cal_score = -float("inf")
+        best_cal_cfg: Optional[Tuple[Optional[int], float, float, float]] = None
+        m_tr = len(tr_idx)
+        for cfg_c, (g_per, rhs_per, sq_per, w_64, kd_mat) in cal_gram_cache.items():
+            _, _, _, r_alp = cfg_c
+            g_tr_sum = g_per[tr_idx].sum(axis=0)
+            rhs_tr_sum = rhs_per[tr_idx].sum(axis=0)
+            sq_tr_sum = sq_per[tr_idx].sum(axis=0)
+            inner_scores: List[float] = []
+            for j in tr_idx:
+                g_in = g_tr_sum - g_per[j]
+                rhs_in = rhs_tr_sum - rhs_per[j]
+                p_mat = np.diag(float(r_alp) * ((sq_tr_sum - sq_per[j]) / (m_tr - 1) + 1e-6))
+                p_mat[0, 0] = 1e-4
+                beta = np.linalg.solve(g_in + p_mat, rhs_in)
+                pred_j = beta[0] + beta[1] * ms_64[j] + beta[2] * w_64[j] + beta[3] * kd_mat[j]
+                inner_scores.append(safe_pearson(pred_j, obs_64[j]))
+            mean_inner = float(np.mean(inner_scores))
+            if mean_inner > best_cal_score:
+                best_cal_score = mean_inner
+                best_cal_cfg = cfg_c
+
+        assert best_cal_cfg is not None
+        cal_choices.append(best_cal_cfg)
+        fl_b, tau_b, alp_b, r_b = best_cal_cfg
+        w_res_b = np.asarray(wiener_residuals_by_config[(fl_b, tau_b)], dtype=np.float32)
+        kd_full = build_knockdown_prior_matrix(
+            ctrl_32, target_indices, mode="biophysical", remaining_fraction=alp_b
+        )
+        cal_model = CalibratedResidualHybrid.fit(
+            mean_shifts=ms_32 if ms_arr.ndim == 1 else ms_32[tr_idx],
+            wiener_residuals=w_res_b[tr_idx],
+            observed_deltas=obs_64[tr_idx].astype(np.float32),
+            knockdown_masks=kd_full[tr_idx],
+            ridge_alpha=r_b,
+            include_knockdown_prior=True,
+        )
+        cal_models.append(cal_model)
+        cal_preds[te_idx] = cal_model.predict_lfc(
+            mean_shift=ms_32 if ms_arr.ndim == 1 else ms_32[te_idx],
+            wiener_residual=w_res_b[te_idx],
+            knockdown_mask=kd_full[te_idx],
+        )
+
+    return {
+        "zero_fit_preds": zf_preds,
+        "zero_fit_choices": tuple(zf_choices),
+        "calibrated_preds": cal_preds,
+        "calibrated_choices": tuple(cal_choices),
+        "calibrated_models": tuple(cal_models),
+    }
