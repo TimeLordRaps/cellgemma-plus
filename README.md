@@ -2,6 +2,8 @@
 
 **O(1) grammar-constrained decoding, pseudobulk conditioning, Empirical-Bayes Wiener SNR shrinkage, and biophysical CRISPRi priors for `google/cellgemma-e4b`.**
 
+**Technical Paper (ML-first, zero wet-lab background assumed):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
+
 > **Disclaimer:** `cellgemma-plus` is an independent open-source inference and calibration wrapper designed for Google DeepMind's Apache-2.0 [`google/cellgemma-e4b`](https://huggingface.co/google/cellgemma-e4b) model. It is not affiliated with, maintained by, or endorsed by Google DeepMind. This software is for computational research only and is not validated for clinical diagnosis or treatment selection.
 
 ---
