@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CellGemma+ Observatory</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary Navigation">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+            <rect x="1.5" y="1.5" width="29" height="29" rx="8" stroke="currentColor" stroke-opacity="0.28" stroke-width="1.5"/>
+            <path d="M8 21C11 21 12 11 16 11C20 11 21 21 24 21" stroke="#10b981" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M8 11C11 11 12 21 16 21C20 21 21 11 24 11" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.85"/>
+            <circle cx="16" cy="11" r="2.1" fill="#10b981"/>
+            <circle cx="16" cy="21" r="2.1" fill="#38bdf8"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">CellGemma<span class="plus-accent">+</span></div>
+          <div class="brand-sub">Perturbation Observatory</div>
+        </div>
+      </div>
+
+      <button id="cmdk-trigger" class="search-trigger" type="button" title="Quick Search (Ctrl+K)">
+        <span class="search-label">Jump to gene or view...</span>
+        <kbd>⌘K</kbd>
+      </button>
+
+      <nav class="nav-list" role="tablist" aria-label="Workspaces">
+        <button class="nav-item active" data-tab="overview" role="tab" aria-selected="true">
+          <span class="nav-key">1</span>
+          <span class="nav-text">Empirical Proof</span>
+        </button>
+        <button class="nav-item" data-tab="wiener" role="tab" aria-selected="false">
+          <span class="nav-key">2</span>
+          <span class="nav-text">Wiener &amp; Volcano Lab</span>
+        </button>
+        <button class="nav-item" data-tab="biophysics" role="tab" aria-selected="false">
+          <span class="nav-key">3</span>
+          <span class="nav-text">Biophysics &amp; FSM</span>
+        </button>
+        <button class="nav-item" data-tab="multicell" role="tab" aria-selected="false">
+          <span class="nav-key">4</span>
+          <span class="nav-text">Cross-Lineage Transfer</span>
+        </button>
+        <button class="nav-item" data-tab="live" role="tab" aria-selected="false">
+          <span class="nav-key">5</span>
+          <span class="nav-text">Live Studio &amp; Export</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="engine-status-pill" class="status-pill">
+          <span class="status-dot"></span>
+          <span id="engine-status-text">Empirical Showcase Mode</span>
+        </div>
+        <div class="footer-actions">
+          <button id="theme-toggle" class="icon-btn" type="button" title="Toggle Dark/Light Theme">
+            <span id="theme-icon">☀</span> Theme
+          </button>
+          <button id="sidebar-export-html" class="icon-btn" type="button" title="Download Offline Observatory HTML">
+            ↓ HTML
+          </button>
+        </div>
+        <div class="disclaimer-mini">
+          Apache-2.0 wrapper for <code>google/cellgemma-e4b</code>. Research only.
+        </div>
+      </div>
+    </aside>
+    <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <button id="mobile-nav-toggle" class="mobile-menu-btn" type="button" aria-label="Toggle Menu">☰</button>
+          <div>
+            <h1 id="view-title" class="view-title">Empirical Scorecard &amp; Zero-Leakage Validation</h1>
+            <p id="view-subtitle" class="view-subtitle">
+              Real wet-lab Perturb-seq benchmarks across 6,083 shared genes (K562, HepG2, Jurkat, RPE1)
+            </p>
+          </div>
+        </div>
+        <div class="topbar-badges">
+          <span class="meta-chip mono">Weights: <strong>Unmodified E4B</strong></span>
+          <span class="meta-chip mono">O(1) FSM: <strong class="text-emerald">-0.7%</strong> step overhead</span>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- VIEW 1: OVERVIEW -->
+        <section id="tab-overview" class="tab-panel active">
+          <div class="kpi-grid" id="overview-kpi-grid">
+            <article class="kpi-card accent-emerald">
+              <div class="kpi-label">K562 Pooled Pearson Δ (N=14)</div>
+              <div class="kpi-value mono">+0.3168</div>
+              <div class="kpi-delta">vs <code>+0.2683</code> Raw (<strong>13/14 wins</strong>) · Mean-Shift <code>+0.2810</code></div>
+            </article>
+            <article class="kpi-card accent-cyan">
+              <div class="kpi-label">2048-Token Zero-Fit Pearson Δ (N=4)</div>
+              <div class="kpi-value mono">+0.4981</div>
+              <div class="kpi-delta"><strong>+0.1171</strong> vs Raw <code>+0.3810</code> (<strong>4/4 wins</strong>, <code>+0.4858</code> no floor)</div>
+            </article>
+            <article class="kpi-card accent-emerald">
+              <div class="kpi-label">Cross-Cell Zero-Shot (K562→3 Lines)</div>
+              <div class="kpi-value mono">12 / 12</div>
+              <div class="kpi-delta"><code>+0.3901</code> vs <code>+0.3469</code> PB Raw · <strong>-10.6%</strong> RMSE</div>
+            </article>
+            <article class="kpi-card accent-amber">
+              <div class="kpi-label">Grammar Loop Prevention</div>
+              <div class="kpi-value mono">773 vetoed</div>
+              <div class="kpi-delta">Blocked <code>40</code> raw overwrites (512t) &amp; <code>31–35</code>/run (2048t)</div>
+            </article>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Benchmark Regime Comparison</h2>
+                <p class="panel-desc">Switch cohorts and metrics to inspect how each inference fix contributes.</p>
+              </div>
+              <div class="controls-row">
+                <div class="segmented" id="regime-switch" role="group" aria-label="Benchmark Regime">
+                  <button class="seg-btn active" data-regime="k562_512">K562 Pooled (N=14)</button>
+                  <button class="seg-btn" data-regime="c1_to_c2">C1→C2 Zero-Shot (N=6)</button>
+                  <button class="seg-btn" data-regime="k562_2048">2048 Tokens (N=4)</button>
+                  <button class="seg-btn" data-regime="multicell">Cross-Cell (N=12)</button>
+                </div>
+                <div class="segmented" id="metric-switch" role="group" aria-label="Metric">
+                  <button class="seg-btn active" data-metric="pearson_delta">Pearson Δ</button>
+                  <button class="seg-btn" data-metric="deg50_pearson">DEG50</button>
+                  <button class="seg-btn" data-metric="precision_at_50">Prec@50</button>
+                  <button class="seg-btn" data-metric="rmse">RMSE ↓</button>
+                </div>
+              </div>
+            </div>
+            <div class="chart-stage">
+              <canvas id="canvas-overview-bars" height="320"></canvas>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Method Scorecard &amp; Per-Perturbation Breakdown</h2>
+                <p class="panel-desc" id="overview-table-caption">All held-out perturbations evaluated on identical shared genes.</p>
+              </div>
+              <button id="btn-export-overview-svg" class="btn-secondary" type="button">Export Chart SVG</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="overview-table">
+                <thead></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: WIENER & VOLCANO LAB -->
+        <section id="tab-wiener" class="tab-panel">
+          <div class="lab-toolbar panel">
+            <div class="toolbar-group">
+              <label class="field-label" for="wiener-pert-select">Perturbation Case</label>
+              <select id="wiener-pert-select" class="select-input"></select>
+            </div>
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="slider-tau">Wiener τ (Noise Penalty)</label>
+                <span id="val-tau" class="mono pill-val">1.00</span>
+              </div>
+              <input id="slider-tau" type="range" min="0" max="4" step="0.05" value="1.00" />
+            </div>
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="slider-weight">Residual Blend Weight</label>
+                <span id="val-weight" class="mono pill-val">0.50</span>
+              </div>
+              <input id="slider-weight" type="range" min="0" max="1.2" step="0.05" value="0.50" />
+            </div>
+            <div class="slider-group">
+              <div class="slider-head">
+                <label for="slider-alpha">CRISPRi α (0.20 = 80% KD)</label>
+                <span id="val-alpha" class="mono pill-val">0.20</span>
+              </div>
+              <div class="slider-inline">
+                <input id="slider-alpha" type="range" min="0.05" max="0.80" step="0.01" value="0.20" />
+                <label class="checkbox-pill"><input id="toggle-biokd" type="checkbox" checked /> BioKD</label>
+              </div>
+            </div>
+            <button id="btn-reset-wiener" class="btn-ghost" type="button">Reset Defaults</button>
+          </div>
+
+          <div class="mini-kpi-strip" id="wiener-live-metrics"></div>
+
+          <div class="two-col-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Volcano SNR Gate</h2>
+                  <p class="panel-desc">Ensemble mean residual μ vs. Empirical-Bayes gate w = μ² / (μ² + τσ²). Hover any gene.</p>
+                </div>
+                <button id="btn-export-volcano-svg" class="btn-secondary" type="button">SVG</button>
+              </div>
+              <div class="chart-stage">
+                <canvas id="canvas-volcano" height="360"></canvas>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Top-24 DEG Waterfall vs. Wet-Lab Truth</h2>
+                  <p class="panel-desc">Bars: CellGemma+ LFC · Diamonds: Experimental Truth · Rings: Raw CellGemma.</p>
+                </div>
+                <button id="btn-export-waterfall-svg" class="btn-secondary" type="button">SVG</button>
+              </div>
+              <div class="chart-stage">
+                <canvas id="canvas-waterfall" height="420"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Gene-Level Residual &amp; Shrinkage Inspector</h2>
+                <p class="panel-desc">Live-recomputed values across top-responsive and residual-active genes.</p>
+              </div>
+              <input id="wiener-gene-filter" class="search-mini" type="search" placeholder="Filter gene symbol..." />
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="wiener-gene-table">
+                <thead>
+                  <tr>
+                    <th>Gene</th>
+                    <th class="num">Ctrl (x₀)</th>
+                    <th class="num">Truth Δ</th>
+                    <th class="num">Raw Δ</th>
+                    <th class="num">Mean Shift</th>
+                    <th class="num">μ_res</th>
+                    <th class="num">σ²_res</th>
+                    <th class="num">SNR Gate</th>
+                    <th class="num">CellGemma+ Δ</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: BIOPHYSICS & GRAMMAR FSM -->
+        <section id="tab-biophysics" class="tab-panel">
+          <div class="two-col-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Mass-Action CRISPRi Conservation Curve</h2>
+                  <p class="panel-desc">
+                    Δ(x₀) = log(1 + α(eˣ⁰ − 1)) − x₀ across all 14 K562 targets. Raw CellGemma gets 9/14 wrong-sign positive.
+                  </p>
+                </div>
+                <div class="inline-control">
+                  <span class="mono pill-val" id="bio-alpha-readout">α = 0.20</span>
+                  <button id="btn-export-bio-svg" class="btn-secondary" type="button">SVG</button>
+                </div>
+              </div>
+              <div class="chart-stage">
+                <canvas id="canvas-biophysics" height="360"></canvas>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">5-State Non-Repeating Residual FSM</h2>
+                  <p class="panel-desc">Pre-unpacked GPU boolean mask prevents duplicates, sign flips &amp; infinite loops at -0.7% cost.</p>
+                </div>
+              </div>
+              <div class="fsm-diagram-wrap">
+                <svg viewBox="0 0 640 270" width="100%" class="fsm-svg" aria-label="5-state residual FSM">
+                  <defs>
+                    <marker id="arrowHead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
+                      <polygon points="0 0, 8 3, 0 6" fill="#64748b"/>
+                    </marker>
+                  </defs>
+                  <g class="fsm-edge">
+                    <path d="M126 112 L198 70" marker-end="url(#arrowHead)"/>
+                    <text x="150" y="78">+ / - / + / -</text>
+                    <path d="M126 135 C155 215, 420 225, 505 162" marker-end="url(#arrowHead)"/>
+                    <text x="308" y="218">EOS / &lt;turn|&gt; (empty)</text>
+                    <path d="M275 84 L298 112" marker-end="url(#arrowHead)"/>
+                    <path d="M325 112 L405 70" marker-end="url(#arrowHead)"/>
+                    <text x="364" y="80">GENE (unused)</text>
+                    <path d="M405 60 C350 22, 290 22, 255 44" marker-end="url(#arrowHead)"/>
+                    <text x="330" y="24">spaced sign</text>
+                    <path d="M480 86 L480 124" marker-end="url(#arrowHead)"/>
+                    <path d="M430 144 L340 144" marker-end="url(#arrowHead)"/>
+                    <text x="382" y="138">" "</text>
+                    <path d="M312 162 L270 118" marker-end="url(#arrowHead)"/>
+                    <text x="270" y="156">+/−</text>
+                    <path d="M510 82 L542 120" marker-end="url(#arrowHead)"/>
+                    <text x="536" y="96">EOS</text>
+                  </g>
+                  <g class="fsm-node start">
+                    <rect x="26" y="96" width="100" height="44" rx="10"/>
+                    <text x="76" y="122">INITIAL</text>
+                  </g>
+                  <g class="fsm-node">
+                    <rect x="192" y="42" width="128" height="44" rx="10"/>
+                    <text x="256" y="68">EXPECT_GENE</text>
+                  </g>
+                  <g class="fsm-node accept">
+                    <rect x="400" y="42" width="144" height="44" rx="10"/>
+                    <text x="472" y="68">EXPECT_SEP_OR_STOP</text>
+                  </g>
+                  <g class="fsm-node">
+                    <rect x="200" y="122" width="140" height="44" rx="10"/>
+                    <text x="270" y="148">EXPECT_BARE_SIGN</text>
+                  </g>
+                  <g class="fsm-node accept">
+                    <rect x="488" y="122" width="120" height="44" rx="10"/>
+                    <text x="548" y="148">STOPPED</text>
+                  </g>
+                </svg>
+              </div>
+              <div class="fsm-stats-bar mono" id="fsm-case-stats"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Stage-1 Token Stream &amp; Intercepted Loop Inspector</h2>
+                <p class="panel-desc">Real tokens emitted on the RTX 4090 alongside first vetoed invalid top-1 proposals.</p>
+              </div>
+              <select id="fsm-pert-select" class="select-input"></select>
+            </div>
+            <div class="two-col-grid">
+              <div>
+                <div class="stream-head text-amber">Raw Unconstrained Output (Duplicates Highlighted)</div>
+                <div id="raw-token-stream" class="token-stream mono"></div>
+              </div>
+              <div>
+                <div class="stream-head text-emerald">CellGemma+ FSM Output (Strictly Unique Dataset Genes)</div>
+                <div id="fsm-token-stream" class="token-stream mono"></div>
+              </div>
+            </div>
+            <div style="margin-top: 16px;">
+              <div class="stream-head text-muted">Top-1 Proposals Intercepted by FSM Bitmask</div>
+              <div id="veto-examples-list" class="veto-grid mono"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: CROSS-LINEAGE TRANSFER -->
+        <section id="tab-multicell" class="tab-panel">
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Zero-Shot Cross-Cell Transfer (Fit Strictly on K562 → HepG2 / Jurkat / RPE1)</h2>
+                <p class="panel-desc">Both baselines use identical pseudobulk inputs; wins on 12/12 perturbations across 3 unseen lineages.</p>
+              </div>
+              <div class="segmented" id="cell-filter-switch">
+                <button class="seg-btn active" data-cell="all">All 3 Lines (N=12)</button>
+                <button class="seg-btn" data-cell="hepg2">HepG2 (Liver)</button>
+                <button class="seg-btn" data-cell="jurkat">Jurkat (T-Cell)</button>
+                <button class="seg-btn" data-cell="rpe1">RPE1 (Normal Retina)</button>
+              </div>
+            </div>
+            <div class="chart-stage">
+              <canvas id="canvas-multicell-slope" height="360"></canvas>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title">Unseen Cell-Line Per-Perturbation Matrix</h2>
+                <p class="panel-desc">Note weak perturbation boundary cases (<code>SLC1A5</code>, <code>DBF4</code>) shown transparently.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="multicell-table">
+                <thead>
+                  <tr>
+                    <th>Cell Line</th>
+                    <th>Perturbation</th>
+                    <th class="num">Mean Shift</th>
+                    <th class="num">Raw (PB)</th>
+                    <th class="num">Zero-Fit Wiener</th>
+                    <th class="num">ZF + BioKD</th>
+                    <th class="num">K562→Cell (no KD)</th>
+                    <th class="num">K562→Cell (+BioKD)</th>
+                    <th class="num">Gain vs Raw</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: LIVE STUDIO & EXPORT -->
+        <section id="tab-live" class="tab-panel">
+          <div class="two-col-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Run Live Perturbation Simulation</h2>
+                  <p class="panel-desc">Connects to <code>CellGemmaPlusEngine</code> when launched with local/HF weights via <code>cellgemma-plus-ui</code>.</p>
+                </div>
+                <span id="live-model-badge" class="meta-chip mono">Checking runtime...</span>
+              </div>
+
+              <form id="live-predict-form" class="form-grid">
+                <div class="form-row">
+                  <label for="live-dataset">Decoder Context</label>
+                  <select id="live-dataset" class="select-input">
+                    <option value="k562">k562 (CRISPRi Leukemia)</option>
+                    <option value="hepg2">hepg2 (CRISPRi Liver)</option>
+                    <option value="jurkat">jurkat (CRISPRi T-Cell)</option>
+                    <option value="rpe1">rpe1 (CRISPRi Retina)</option>
+                    <option value="tahoe">tahoe (Small Molecule)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <label for="live-kind">Perturbation Modality</label>
+                  <select id="live-kind" class="select-input">
+                    <option value="knockdown">Genetic Knockdown (CRISPRi)</option>
+                    <option value="cytokine">Cytokine Stimulation</option>
+                    <option value="small_molecule">Small Molecule (SMILES)</option>
+                    <option value="clinical">Clinical Label</option>
+                  </select>
+                </div>
+                <div class="form-row" id="row-gene-target">
+                  <label for="live-gene">Target Gene Symbol / KG Key</label>
+                  <input id="live-gene" class="text-input" type="text" value="SMC3" placeholder="e.g. MYC, SMC3, IFNG" />
+                </div>
+                <div class="form-row hidden" id="row-drug-fields">
+                  <label for="live-drug-name">Drug Name · SMILES · Concentration (µM)</label>
+                  <div class="drug-triple">
+                    <input id="live-drug-name" class="text-input" type="text" placeholder="Panobinostat" />
+                    <input id="live-drug-smiles" class="text-input" type="text" placeholder="SMILES string" />
+                    <input id="live-drug-conc" class="text-input" type="number" step="0.01" value="0.5" />
+                  </div>
+                </div>
+                <div class="form-row triple-row">
+                  <div>
+                    <label for="live-k">Ensemble K</label>
+                    <input id="live-k" class="text-input" type="number" min="1" max="8" value="4" />
+                  </div>
+                  <div>
+                    <label for="live-tokens">Max Tokens</label>
+                    <input id="live-tokens" class="text-input" type="number" min="64" max="4096" step="64" value="512" />
+                  </div>
+                  <div>
+                    <label for="live-alpha">BioKD α (blank = off)</label>
+                    <input id="live-alpha" class="text-input" type="text" value="0.20" />
+                  </div>
+                </div>
+                <div class="form-actions">
+                  <button id="btn-run-live" class="btn-primary" type="submit">Run Side-by-Side (Raw vs CellGemma+)</button>
+                  <label class="checkbox-pill"><input id="live-compare-raw" type="checkbox" checked /> Include Unconstrained Raw</label>
+                </div>
+              </form>
+              <div id="live-status-msg" class="live-feedback"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div>
+                  <h2 class="panel-title">Publication Export &amp; Custom Report Loader</h2>
+                  <p class="panel-desc">Download vector SVGs, offline interactive HTML, or inspect custom benchmark JSON files.</p>
+                </div>
+              </div>
+              <div class="export-stack">
+                <button id="btn-dl-html" class="btn-primary" type="button">Download Standalone Offline HTML Observatory</button>
+                <div class="export-grid">
+                  <button id="btn-dl-svg-overview" class="btn-secondary" type="button">Overview (.svg)</button>
+                  <button id="btn-dl-svg-volcano" class="btn-secondary" type="button">Volcano Gate (.svg)</button>
+                  <button id="btn-dl-svg-waterfall" class="btn-secondary" type="button">Waterfall (.svg)</button>
+                  <button id="btn-dl-svg-bio" class="btn-secondary" type="button">BioKD Curve (.svg)</button>
+                  <button id="btn-dl-csv" class="btn-secondary" type="button">Gene Data (.csv)</button>
+                  <button id="btn-copy-snippet" class="btn-secondary" type="button">Copy Python</button>
+                </div>
+                <div class="drop-report">
+                  <span class="field-label">Load Custom Benchmark Report (.json)</span>
+                  <div class="file-picker-row">
+                    <label class="file-picker-btn" for="upload-report-json">Choose JSON Bundle…</label>
+                    <span id="upload-file-name" class="mono text-muted">sample_benchmark.json (built-in)</span>
+                    <input id="upload-report-json" class="sr-only-input" type="file" accept=".json" />
+                  </div>
+                </div>
+                <pre id="python-snippet-box" class="code-box mono"></pre>
+              </div>
+            </div>
+          </div>
+
+          <div id="live-result-panel" class="panel hidden">
+            <div class="panel-header">
+              <div>
+                <h2 class="panel-title" id="live-result-title">Live Prediction Output</h2>
+                <p class="panel-desc" id="live-result-sub"></p>
+              </div>
+            </div>
+            <div id="live-result-body"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- COMMAND PALETTE -->
+  <div id="cmdk-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Quick Search">
+    <div class="cmdk-modal">
+      <input id="cmdk-input" class="cmdk-input" type="text" placeholder="Search perturbed gene, cell line, or workspace..." autocomplete="off" />
+      <div id="cmdk-results" class="cmdk-results"></div>
+    </div>
+  </div>
+
+  <div id="chart-tooltip" class="chart-tooltip hidden" role="status"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

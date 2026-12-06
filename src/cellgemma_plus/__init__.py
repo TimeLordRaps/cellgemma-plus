@@ -36,6 +36,7 @@ from .fsm import (
     compile_residual_mask_set,
     postvalidate_residual_output,
 )
+from .studio import create_studio_server, launch_studio
 from .types import (
     ClinicalPerturbation,
     CombinatorialPerturbation,
@@ -55,6 +56,18 @@ from .types import (
     SmallMoleculePerturbation,
     Stage1ConsensusSummary,
     WienerEnsembleResult,
+)
+
+from .viz import (
+    export_observatory_html,
+    load_showcase_data,
+    plot_summary_matplotlib,
+    render_biophysical_curve_svg,
+    render_comparison_svg,
+    render_observatory_html,
+    render_prediction_card_html,
+    render_volcano_wiener_svg,
+    render_waterfall_svg,
 )
 
 __version__ = "0.1.0"
@@ -95,17 +108,28 @@ __all__ = [
     "build_stage1_consensus_prediction",
     "compile_residual_mask_set",
     "compute_biophysical_kd_delta",
+    "create_studio_server",
     "default_model_source",
     "evaluate_leave_one_out_hybrid",
+    "export_observatory_html",
     "format_perturbation_block",
+    "launch_studio",
     "load_control_sample",
     "load_decoder_assets",
     "load_kg_sentences",
+    "load_showcase_data",
     "parse_residual_tokens_audited",
+    "plot_summary_matplotlib",
     "postvalidate_residual_output",
     "rank_top_genes",
     "reconstruct_expression",
     "reconstruct_wiener_ensemble",
+    "render_biophysical_curve_svg",
+    "render_comparison_svg",
+    "render_observatory_html",
+    "render_prediction_card_html",
+    "render_volcano_wiener_svg",
+    "render_waterfall_svg",
     "resolve_model_dir",
     "safe_pearson",
     "score_lfc_predictions",

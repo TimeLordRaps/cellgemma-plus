@@ -725,6 +725,19 @@ def reconstruct_wiener_ensemble(
         non_negative_expression=non_neg,
         max_additive_residual_error=add_err,
     )
+    vetoed_steps = sum(int(p.telemetry.get("vetoed_top1_steps", 0) or 0) for p in predictions)
+    outcomes = [str(p.telemetry.get("constraint_outcome", "")) for p in predictions if p.telemetry.get("constraint_outcome")]
+    if not outcomes:
+        agg_outcome = "UNKNOWN"
+    elif any(o == "FAILED_CLOSED" for o in outcomes):
+        agg_outcome = "FAILED_CLOSED"
+    elif any(o == "INCOMPLETE" for o in outcomes):
+        agg_outcome = "INCOMPLETE"
+    elif all(o == "POST_VALIDATED" for o in outcomes):
+        agg_outcome = "POST_VALIDATED"
+    else:
+        agg_outcome = outcomes[0]
+
     pred_out = PredictionBundle(
         prediction_id=f"wiener_{uuid.uuid4().hex[:8]}",
         control=anchor.control,
@@ -741,6 +754,8 @@ def reconstruct_wiener_ensemble(
             "mean_jaccard_topk": ens_summary.mean_jaccard_topk,
             "nonzero_residual_genes": nonzero_count,
             "suppressed_noisy_genes": suppressed_count,
+            "vetoed_top1_steps": vetoed_steps,
+            "constraint_outcome": agg_outcome,
             "knockdown_prior_gene": kd_applied_gene,
             "knockdown_remaining_fraction": knockdown_remaining_fraction,
         },

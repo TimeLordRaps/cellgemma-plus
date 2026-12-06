@@ -8,8 +8,7 @@ version = "0.1.0"
 description = "Constrained decoding, pseudobulk conditioning, and Wiener SNR shrinkage for CellGemma perturbation prediction."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE"]
+license = {file = "LICENSE"}
 authors = [{name = "TimeLordRaps"}]
 keywords = [
   "biology",
@@ -48,9 +47,13 @@ dev = [
 
 [project.scripts]
 cellgemma-plus-bench = "cellgemma_plus.cli:main"
+cellgemma-plus-ui = "cellgemma_plus.studio:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
+
+[tool.setuptools.package-data]
+cellgemma_plus = ["sample_benchmark.json", "static/*"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

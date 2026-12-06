@@ -338,6 +338,11 @@ class ReconstructionResult:
     non_negative_expression: bool
     max_additive_residual_error: float
 
+    def _repr_html_(self) -> str:
+        from .viz import render_prediction_card_html
+
+        return render_prediction_card_html(self)
+
 
 @dataclass(frozen=True)
 class RunConfig:
@@ -376,6 +381,11 @@ class PredictionBundle:
     reconstruction: ReconstructionResult
     telemetry: Dict[str, Any] = field(default_factory=dict)
 
+    def _repr_html_(self) -> str:
+        from .viz import render_prediction_card_html
+
+        return render_prediction_card_html(self)
+
 
 @dataclass(frozen=True)
 class EnsembleSummary:
@@ -411,3 +421,8 @@ class WienerEnsembleResult:
     mean_jaccard_topk: float
     nonzero_residual_genes: int
     suppressed_noisy_genes: int
+
+    def _repr_html_(self) -> str:
+        from .viz import render_prediction_card_html
+
+        return render_prediction_card_html(self)

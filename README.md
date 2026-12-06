@@ -123,6 +123,56 @@ cellgemma-plus-bench \
 
 ---
 
+## Interactive Observatory GUI & Visualization Suite
+
+`cellgemma-plus` includes a zero-bloat interactive web GUI (`cellgemma-plus-ui`), publication-grade vector SVG renderers, rich Jupyter HTML cards, and single-file offline HTML5 report exports backed by packaged benchmark data (`sample_benchmark.json`).
+
+### 1. Launch the Local Observatory Web GUI
+
+```bash
+# Instant showcase exploration (zero weights required):
+cellgemma-plus-ui
+# Or directly from source:
+python scripts/launch_studio.py
+
+# Mount google/cellgemma-e4b for live GPU predictions alongside the benchmark observatory:
+cellgemma-plus-ui --model-dir /path/to/cellgemma-e4b --dtype bfloat16 --port 8765
+```
+
+Features across its 5 workspaces:
+* **Empirical Proof:** Interactive cohort/metric switcher (`K562 Pooled N=14`, `C1→C2 Zero-Shot`, `2048-Token N=4`, `Cross-Cell N=12`) with hover crosshairs.
+* **Wiener & Volcano Lab:** 60fps interactive controls for noise penalty $\tau$, residual blend weight, and CRISPRi fraction $\alpha$, with collision-free SNR volcano and DEG waterfall plots.
+* **Biophysics & FSM:** Interactive CRISPRi saturation curve over all 14 K562 targets plus a side-by-side raw duplicate vs. O(1) FSM token stream and top-1 veto inspector.
+* **Cross-Lineage Transfer:** Slopegraph tracking zero-shot `K562 → HepG2 / Jurkat / RPE1` generalization across all 12 unseen perturbations.
+* **Live Studio & Export:** Run live ensemble predictions when a checkpoint is mounted, export publication `.svg` / `.csv` / standalone offline `.html` files, load custom `.json` benchmark bundles, or jump anywhere with `Cmd/Ctrl+K`.
+
+### 2. Python SVG, Offline HTML, and Jupyter Card API
+
+```python
+from cellgemma_plus import (
+    export_observatory_html,
+    load_showcase_data,
+    render_biophysical_curve_svg,
+    render_comparison_svg,
+    render_volcano_wiener_svg,
+    render_waterfall_svg,
+)
+
+# Export a completely self-contained offline HTML5 Observatory report
+export_observatory_html("observatory_report.html")
+
+# Render publication vector SVGs ("dark" or "light" theme)
+data = load_showcase_data()
+exp = data["gene_explorers"]["AQR_2048"]
+volcano_svg = render_volcano_wiener_svg(exp["genes"], tau=1.0, residual_weight=0.5, theme="light")
+biokd_svg = render_biophysical_curve_svg(data["k562_targets_biokd"], alpha=0.20, theme="dark")
+
+# In Jupyter/IPython, ReconstructionResult, PredictionBundle, and WienerEnsembleResult
+# automatically render an interactive SVG waterfall card & shrinkage table via _repr_html_().
+```
+
+---
+
 ## License
 
 Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
