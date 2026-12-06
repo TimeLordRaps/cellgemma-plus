@@ -47,6 +47,29 @@ class _PayloadTooLargeError(ValueError):
     """Raised when an HTTP POST body exceeds the configured byte limit."""
 
 
+def _is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+class _ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that refuses to share a port.
+
+    The stdlib default sets SO_REUSEADDR, which on Windows lets a second process bind a port
+    that is already being listened on, so the studio could report "running" while requests
+    reach another application. Disable reuse and, on Windows, request exclusive use.
+    """
+
+    def server_bind(self) -> None:
+        import socket
+
+        if _is_windows():
+            # POSIX keeps SO_REUSEADDR (fast restart; it cannot steal a live listener there).
+            self.allow_reuse_address = False
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def _is_loopback_host(host: str) -> bool:
     h = str(host or "").strip().lower().strip("[]")
     if h == "localhost":
@@ -381,7 +404,7 @@ def create_studio_server(
         bound_port=port,
     )
     handler = _make_handler(state)
-    srv = ThreadingHTTPServer((host, port), handler)
+    srv = _ExclusiveThreadingHTTPServer((host, port), handler)
     state.bound_port = int(srv.server_address[1])
     return srv
 

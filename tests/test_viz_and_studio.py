@@ -376,3 +376,24 @@ def test_studio_security_guards_and_no_k562_fallback(tmp_path: Path) -> None:
     st._engine = _SentinelEngine(ctrl_dir)  # type: ignore[assignment]
     with pytest.raises((KeyError, ValueError), match="hepg2|controls"):
         st.run_live_prediction({"dataset": "hepg2", "kind": "knockdown", "gene_symbol": "G1"})
+
+
+def test_studio_server_refuses_shared_port_binding(monkeypatch):
+    """On Windows SO_REUSEADDR lets a second server bind an in-use port silently; the studio
+    server must disable address reuse there (and fail loudly) instead."""
+    import socket
+    from cellgemma_plus import studio as studio_mod
+
+    # Simulate the Windows branch on any host.
+    monkeypatch.setattr(studio_mod, "_is_windows", lambda: True)
+    s1 = studio_mod.create_studio_server(host="127.0.0.1", port=0, showcase_override={})
+    try:
+        assert s1.allow_reuse_address is False
+        port = s1.server_address[1]
+        with pytest.raises(OSError):
+            s2 = studio_mod.create_studio_server(host="127.0.0.1", port=port, showcase_override={})
+            s2.server_close()
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            assert s1.socket.getsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE) == 1
+    finally:
+        s1.server_close()
