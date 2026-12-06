@@ -22,6 +22,7 @@ from .calibrate import (
     CalibratedResidualHybrid,
     build_knockdown_prior_matrix,
     evaluate_leave_one_out_hybrid,
+    paired_bootstrap_ci,
     safe_pearson,
     score_lfc_predictions,
 )
@@ -118,6 +119,7 @@ __all__ = [
     "load_decoder_assets",
     "load_kg_sentences",
     "load_showcase_data",
+    "paired_bootstrap_ci",
     "parse_residual_tokens_audited",
     "plot_summary_matplotlib",
     "postvalidate_residual_output",

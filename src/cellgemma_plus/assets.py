@@ -170,7 +170,12 @@ def build_pseudobulk_control(
     *,
     cell_indices: Optional[Sequence[int]] = None,
 ) -> ControlCellState:
-    """Average shipped control cells into a denoised pseudobulk baseline state."""
+    """Average shipped control cells into a denoised pseudobulk baseline state.
+
+    Note: ``controls_sample.json`` stores per-cell ``log1p(CP10k)`` values, so this
+    computes the arithmetic mean of per-cell ``log1p`` expression (not the ``log1p``
+    of mean raw counts).
+    """
     root = resolve_model_dir(model_dir)
     ctrl_path = root / "controls_sample.json"
     if not ctrl_path.exists():
@@ -208,26 +213,43 @@ def build_pseudobulk_from_mapping(
     model_dir: str | Path | None = None,
     cell_id: Optional[str] = None,
     provenance: str = "external_pseudobulk",
+    max_missing_fraction: Optional[float] = None,
 ) -> ControlCellState:
     """Project an external pseudobulk gene->expression dictionary onto a decoder gene panel."""
     ds = str(dataset).strip().lower()
     if ds not in DECODER_DATASETS:
         raise ValueError(f"Unknown decoder dataset {dataset!r}")
+    if max_missing_fraction is not None:
+        mmf = float(max_missing_fraction)
+        if not math.isfinite(mmf) or not (0.0 <= mmf <= 1.0):
+            raise ValueError(f"max_missing_fraction must be in [0, 1], got {max_missing_fraction!r}")
     norm_map = {str(k).strip().upper(): float(v) for k, v in expression_by_gene.items()}
     if reference_genes is None:
         assets = load_decoder_assets(ds, model_dir=model_dir)
         genes = tuple(sorted(assets.mean_deltas.keys()))
     else:
         genes = tuple(str(g).strip().upper() for g in reference_genes)
+    if not genes:
+        raise ValueError("reference_genes resolved to an empty gene panel")
+
+    present_count = sum(1 for g in genes if g in norm_map)
+    total_count = len(genes)
+    missing_frac = (total_count - present_count) / total_count
+    if max_missing_fraction is not None and missing_frac > float(max_missing_fraction):
+        raise ValueError(
+            f"{total_count - present_count}/{total_count} panel genes missing "
+            f"({missing_frac:.1%} > max_missing_fraction={float(max_missing_fraction):.1%})"
+        )
 
     vec = np.array([max(0.0, float(norm_map.get(g, 0.0))) for g in genes], dtype=np.float32)
+    cov_provenance = f"{provenance};coverage={present_count}/{total_count}"
     return ControlCellState(
         cell_id=cell_id or f"{ds}_external_pseudobulk",
         dataset=ds,
         genes=genes,
         expression=vec,
         normalization="log1p_libnorm",
-        provenance=provenance,
+        provenance=cov_provenance,
     )
 
 
@@ -687,6 +709,7 @@ def reconstruct_wiener_ensemble(
     eff_res = (float(residual_weight) * wiener_res).astype(np.float32)
 
     raw_expr = anchor.control.expression.astype(np.float32) + eff_mean_shift + eff_res
+    clipped_to_zero = int(np.sum(raw_expr < 0.0))
     pred_expr = np.maximum(0.0, raw_expr).astype(np.float32)
 
     kd_applied_gene: Optional[str] = None
@@ -699,6 +722,22 @@ def reconstruct_wiener_ensemble(
             kd_delta = float(compute_biophysical_kd_delta(x0, remaining_fraction=knockdown_remaining_fraction))
             pred_expr[t_idx] = max(0.0, x0 + kd_delta)
             kd_applied_gene = sym
+
+    raw_ensemble_sha256 = hashlib.sha256(
+        json.dumps([p.raw_text for p in predictions], ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+    wiener_warnings: List[str] = []
+    if len(predictions) < 2:
+        wiener_warnings.append("n_samples < 2: ensemble variance is zero; Wiener SNR gating is inactive.")
+    if float(wiener_tau) < 0.0:
+        wiener_warnings.append(f"Negative wiener_tau={wiener_tau}; SNR gate may amplify variance.")
+    if clipped_to_zero > 0:
+        wiener_warnings.append(f"Clipped {clipped_to_zero} genes with negative predicted expression to 0.0.")
+    if knockdown_target_gene and knockdown_remaining_fraction is not None and kd_applied_gene is None:
+        wiener_warnings.append(
+            f"knockdown_target_gene {knockdown_target_gene!r} not found in panel; biophysical prior skipped."
+        )
 
     pred_lfc = (pred_expr - anchor.control.expression).astype(np.float32)
     realized_res = (pred_lfc - eff_mean_shift).astype(np.float32)
@@ -748,12 +787,16 @@ def reconstruct_wiener_ensemble(
         telemetry={
             "ensemble_method": "wiener_snr_shrinkage",
             "n_samples": len(predictions),
+            "snr_sample_count": len(predictions),
             "residual_weight": float(residual_weight),
             "mean_shift_weight": float(mean_shift_weight),
             "wiener_tau": float(wiener_tau),
             "mean_jaccard_topk": ens_summary.mean_jaccard_topk,
             "nonzero_residual_genes": nonzero_count,
             "suppressed_noisy_genes": suppressed_count,
+            "clipped_to_zero_genes": clipped_to_zero,
+            "raw_ensemble_sha256": raw_ensemble_sha256,
+            "warnings": tuple(wiener_warnings),
             "vetoed_top1_steps": vetoed_steps,
             "constraint_outcome": agg_outcome,
             "knockdown_prior_gene": kd_applied_gene,
@@ -767,4 +810,8 @@ def reconstruct_wiener_ensemble(
         mean_jaccard_topk=ens_summary.mean_jaccard_topk,
         nonzero_residual_genes=nonzero_count,
         suppressed_noisy_genes=suppressed_count,
+        clipped_to_zero_genes=clipped_to_zero,
+        snr_sample_count=len(predictions),
+        warnings=tuple(wiener_warnings),
+        raw_ensemble_sha256=raw_ensemble_sha256,
     )

@@ -288,3 +288,91 @@ def test_matplotlib_summary_export(tmp_path: Path) -> None:
     ]
     out = plot_summary_matplotlib(rows, tmp_path / "summary.png")
     assert out.is_file() and out.stat().st_size > 1000
+
+
+def test_studio_security_guards_and_no_k562_fallback(tmp_path: Path) -> None:
+    import http.client
+
+    server = create_studio_server(host="127.0.0.1", port=0, max_request_bytes=512)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+
+    try:
+        # 1. Host header DNS-rebinding rejection (403)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/model_status", headers={"Host": "evil.rebind.org:8765"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+        assert resp.status == 403
+
+        # 2. Cross-origin Origin rejection (403)
+        req_origin = urllib.request.Request(
+            f"{base}/api/export_svg",
+            data=json.dumps({"kind": "overview"}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json", "Origin": "https://attacker.example"},
+        )
+        try:
+            urllib.request.urlopen(req_origin, timeout=5)
+            pytest.fail("Expected HTTP 403 for cross-origin POST")
+        except urllib.error.HTTPError as err:
+            assert err.code == 403
+
+        # 3. Non-JSON POST Content-Type rejection (415) against simple-form CSRF
+        req_ctype = urllib.request.Request(
+            f"{base}/api/predict",
+            data=b'{"dataset":"k562"}',
+            method="POST",
+            headers={"Content-Type": "text/plain"},
+        )
+        try:
+            urllib.request.urlopen(req_ctype, timeout=5)
+            pytest.fail("Expected HTTP 415 for text/plain POST")
+        except urllib.error.HTTPError as err:
+            assert err.code == 415
+
+        # 4. Oversized request body rejection (413)
+        req_big = urllib.request.Request(
+            f"{base}/api/export_svg",
+            data=json.dumps({"kind": "overview", "pad": "x" * 1024}).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            urllib.request.urlopen(req_big, timeout=5)
+            pytest.fail("Expected HTTP 413 for oversized POST payload")
+        except urllib.error.HTTPError as err:
+            assert err.code == 413
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    # 5. Non-loopback bind emits explicit security warning
+    with pytest.warns(UserWarning, match="loopback|0\\.0\\.0\\.0"):
+        lan_srv = create_studio_server(host="0.0.0.0", port=0)
+        lan_srv.server_close()
+
+    # 6. Unknown/unmounted control dataset must fail closed (no silent fallback to k562 cell0)
+    ctrl_dir = tmp_path / "ckpt_k562_only"
+    ctrl_dir.mkdir()
+    (ctrl_dir / "controls_sample.json").write_text(
+        json.dumps({"k562": {"genes": ["G1", "G2"], "cells": [{"cell_id": "c0", "expression": [1.0, 2.0]}]}}),
+        encoding="utf-8",
+    )
+
+    class _SentinelEngine:
+        def __init__(self, model_dir: Path) -> None:
+            self.model_dir = model_dir
+            self.model = object()
+
+        def predict_wiener(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("Should never reach predict_wiener via silent K562 fallback")
+
+    st = StudioAppState(model_dir=ctrl_dir)
+    st._engine = _SentinelEngine(ctrl_dir)  # type: ignore[assignment]
+    with pytest.raises((KeyError, ValueError), match="hepg2|controls"):
+        st.run_live_prediction({"dataset": "hepg2", "kind": "knockdown", "gene_symbol": "G1"})

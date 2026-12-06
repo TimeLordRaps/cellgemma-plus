@@ -13,7 +13,7 @@
 Without modifying a single checkpoint weight of `google/cellgemma-e4b`, `cellgemma-plus` addresses four bottlenecks in the stock inference recipe (`README.md`) across Stage-1 decoding and Stage-2 reconstruction:
 
 1. **Pseudobulk Reference Conditioning (`build_pseudobulk_control` / `build_pseudobulk_from_mapping`):**
-   Replaces sparse single-cell `cell_idx=0` inputs (`0.9273` Pearson with experimental K562 control means) with library-normalized pseudobulk expression (`0.9971` Pearson), stabilizing top-1,000 `Source:` and `Mean Global prediction:` prompt rankings and transferring directly across cell types from external control matrices.
+   Replaces sparse single-cell `cell_idx=0` inputs (`0.9273` Pearson with experimental K562 control means) with the arithmetic mean of per-cell `log1p(CP10k)` expression values (`0.9971` Pearson with K562 control means; note this averages `log1p` profiles rather than taking `log1p` of mean raw counts), stabilizing top-1,000 `Source:` and `Mean Global prediction:` prompt rankings and transferring directly across cell types from external control matrices (recording `coverage=k/n` in provenance with optional `max_missing_fraction`).
 2. **O(1) GPU Incremental 5-State Non-Repeating Grammar Mask (`ConstrainedStepProcessor`):**
    Enforces valid `+GENE` / `-GENE` syntax and clears already-emitted gene IDs from a pre-unpacked `[batch, vocab]` GPU boolean mask at zero net wall-time overhead (`-0.7%` vs unconstrained at `batch=4 x 512`), eliminating duplicate gene emissions, opposite-sign contradictions, out-of-panel tokens, and infinite repeat loops at `2048` tokens (intervenes up to `193–270` times per run). Supports `verifier-standard` (`verifier.constraints`) traces or falls back automatically to pure eager PyTorch.
 3. **Empirical-Bayes Wiener SNR Shrinkage + Truncation Compensation (`reconstruct_wiener_ensemble` — Zero Fitted Parameters):**
@@ -35,43 +35,49 @@ All benchmarks compare unmodified `google/cellgemma-e4b` weights against experim
 
 ### 1. Held-Out `K562 unseen_ctx_pert` (`N=14`, `max_new_tokens=512`, `K=4`)
 
-Discovery Cohort 1 (`N=8`: `AQR`, `TCP1`, `COPS3`, `AIFM1`, `PRMT5`, `MRPS35`, `GTF3C1`, `BUB1`) and strictly disjoint Cold Cohort 2 (`N=6`: `SMC3`, `PLK4`, `HAUS1`, `USP37`, `PALB2`, `RAC3`):
+Discovery Cohort 1 (`N=8`: `AQR`, `TCP1`, `COPS3`, `AIFM1`, `PRMT5`, `MRPS35`, `GTF3C1`, `BUB1`) and strictly disjoint Cold Cohort 2 (`N=6`: `SMC3`, `PLK4`, `HAUS1`, `USP37`, `PALB2`, `RAC3`). Because `deg50_pearson` includes the directly knocked-down CRISPRi locus (where `biokd` applies an analytic prior), we report **`DEG50 (Excl. Target)`** alongside `DEG50` plus **10,000-resample paired bootstrap 95% CIs**:
 
-| Method | Pooled `N=14` Pearson Δ | Pooled DEG50 | Pooled Prec@50 | Pooled RMSE | Wins vs Raw (`N=14`) | C1 → C2 Zero-Shot (`N=6`) Pearson / RMSE |
-|---|---:|---:|---:|---:|---:|---|
-| `raw_cellgemma_readme_t0p7` (`cell0`, unconstrained) | `+0.2683` | `+0.3287` | `0.140` | `0.0740` | `—` | `+0.2286` / `0.0713` |
-| `mean_shift_baseline` (zero LLM prior) | `+0.2810` | `+0.3581` | `0.120` | `0.0713` | `10/14` | `+0.2469` / `0.0676` |
-| `wiener_zero_fit` (**0 learned params**, no KD prior) | `+0.3022` | `+0.4205` | `0.164` | `0.0754` | `12/14` | `+0.2607` (`6/6`) / `0.0728` |
-| **`wiener_biokd_zero_fit`** (**0 learned params**, $\alpha=0.20$) | **`+0.3132`** | **`+0.5271`** | `0.171` | `0.0751` | `12/14` | `+0.2660` (`6/6`) / `0.0727` |
-| `calibrated_no_kd` (LOO / C1→C2 zero-shot) | `+0.3014` | `+0.4192` | `0.166` | `0.0669` | `12/14` | `+0.2598` (`6/6`) / `0.0636` |
-| `calibrated_binary_kd` (LOO / C1→C2 zero-shot) | `+0.3168` | **`+0.5391`** | **`0.180`** | `0.0666` | **`13/14`** | **`+0.2698`** (`6/6`) / `0.0635` |
-| **`calibrated_biophysical_kd`** (LOO / C1→C2 zero-shot) | **`+0.3170`** | `+0.5311` | **`0.180`** | **`0.0665`** | **`13/14`** | `+0.2671` (`6/6`) / **`0.0633`** |
+| Method | Pearson Δ (`N=14`) | Paired Δ vs Raw [95% CI] | DEG50 | DEG50 (Excl. Target) | Prec@50 | RMSE | Wins vs Raw | C1 → C2 Zero-Shot (`N=6`) |
+|---|---:|---|---:|---:|---:|---:|---:|---|
+| `raw_cellgemma_readme_t0p7` (`cell0`, free) | `+0.2683` | `—` | `+0.3287` | `+0.3663` | `0.140` | `0.0740` | `—` | `+0.2286` (`exclT +0.3070`) |
+| `mean_shift_baseline` (zero LLM prior) | `+0.2810` | `+0.0127 [-0.0002, +0.0249]` | `+0.3581` | `+0.3967` | `0.120` | `0.0713` | `10/14` | `+0.2469` (`exclT +0.3576`) |
+| `wiener_zero_fit` (**0 fit**, fixed defaults) | `+0.3022` | `+0.0339 [+0.0145, +0.0549]` | `+0.4205` | **`+0.4536`** | `0.164` | `0.0754` | `12/14` | `+0.2607` (`exclT +0.3881`, `6/6`) |
+| **`wiener_biokd_zero_fit`** (**0 fit**, fixed $\alpha=0.20$) | **`+0.3132`** | `+0.0450 [+0.0266, +0.0644]` | `+0.5271` | **`+0.4536`** | `0.171` | `0.0751` | **`13/14`** | `+0.2660` (`6/6`) |
+| `calibrated_no_kd` (LOO / C1→C2) | `+0.3014` | `+0.0331 [+0.0138, +0.0541]` | `+0.4192` | `+0.4524` | `0.166` | `0.0669` | `12/14` | `+0.2598` (`exclT +0.3866`, `6/6`) |
+| `calibrated_binary_kd` (LOO / C1→C2) | `+0.3168` | `+0.0486 [+0.0324, +0.0645]` | **`+0.5391`** | `+0.4526` | **`0.180`** | `0.0666` | **`13/14`** | **`+0.2698`** (`exclT +0.3869`, `6/6`) |
+| **`calibrated_biophysical_kd`** (LOO / C1→C2) | `+0.3170` | `+0.0488 [+0.0327, +0.0648]` | `+0.5311` | `+0.4527` | **`0.180`** | **`0.0665`** | **`13/14`** | `+0.2671` (`6/6`) |
+| `nested_loo_wiener_biokd_zero_fit` (**Nested LOO-CV**) | `+0.3100` | `+0.0417 [+0.0239, +0.0602]` | `+0.5312` | `+0.4449` | `0.164` | `0.0804` | **`13/14`** | `—` *(nested outer LOO)* |
+| **`nested_loo_calibrated_biokd`** (**Nested LOO-CV**) | **`+0.3179`** | **`+0.0496 [+0.0323, +0.0668]`** | `+0.5342` | **`+0.4550`** | **`0.180`** | **`0.0665`** | **`13/14`** | `—` *(nested outer LOO)* |
 
-### 2. Full Token Budget Test (`max_new_tokens=2048` on K562: `AQR`, `SMC3`, `BUB1`, `USP37`)
+> **Paired CIs & Hyperparameter Transparency:** Paired 95% CIs vs `mean_shift_baseline` on `K562 N=14` are `[-0.0000, +0.0449]` (`wiener_zero_fit`, `10/14` wins), `[+0.0117, +0.0552]` (`wiener_biokd_zero_fit`, `11/14`), `[+0.0169, +0.0556]` (`calibrated_biophysical_kd`, `11/14`), and `[+0.0166, +0.0574]` (`nested_loo_calibrated_biokd`, `11/14`). Note that `tau=1.0`, `residual_weight=0.5`, `effective_len_floor=550`, and `alpha=0.20` are **fixed heuristic defaults** (not independently cross-validated on each external cohort); the **Nested LOO-CV** rows tune `(floor, tau, residual_weight/ridge_alpha, alpha)` strictly inside each 13-perturbation training fold (`floor=550`, `tau=0.5`, `alpha=0.10–0.30`) and obtain closely consistent out-of-fold gains.
 
-Longer unconstrained generation amplifies Raw CellGemma's repetition/tail errors (`31–35` overwritten slots on `AQR`/`SMC3`/`USP37`, failing to hit EOS on `AQR` and `SMC3`), widening `cellgemma-plus`'s lead without any length-floor tricks or fitted weights:
+### 2. Full Token Budget Test (`max_new_tokens=2048` on K562: `AQR`, `SMC3`, `BUB1`, `USP37` — Exploratory `N=4`)
 
-| Method (`max_new_tokens=2048`) | Pearson Δ | DEG50 | Prec@50 | RMSE | Wins vs Raw (`N=4`) |
+Longer unconstrained generation amplifies Raw CellGemma's repetition/tail errors (`31–35` overwritten slots on `AQR`/`SMC3`/`USP37`, failing to hit EOS on `AQR` and `SMC3`), widening `cellgemma-plus`'s lead without any length-floor tricks or fitted weights (`N=4` is exploratory and therefore reported without bootstrap CIs):
+
+| Method (`max_new_tokens=2048`, `N=4`) | Pearson Δ | DEG50 | DEG50 (Excl. Target) | RMSE | Wins vs Raw |
 |---|---:|---:|---:|---:|---:|
-| `raw_cellgemma_readme_t0p7_2048` | `+0.3810` | `+0.5490` | `0.210` | `0.1030` | `—` |
-| `mean_shift_baseline` | `+0.4449` | `+0.5954` | `0.250` | **`0.0905`** | `3/4` |
-| `system_pb_fsm_single_t0p7_2048` | `+0.4292` | `+0.6134` | `0.280` | `0.0975` | **`4/4`** |
-| **`system_wiener_native_len_2048`** (no floor, 0 fit) | **`+0.4858`** | `+0.6372` | **`0.320`** | `0.0906` | **`4/4`** (`+0.1048`) |
-| `system_wiener_floor550_2048` (0 fit) | `+0.4892` | `+0.6324` | `0.305` | `0.0923` | **`4/4`** (`+0.1081`) |
-| **`system_wiener_floor550_biokd_2048`** (0 fit, $\alpha=0.20$) | **`+0.4981`** | **`+0.7067`** | `0.315` | `0.0921` | **`4/4`** (`+0.1171`) |
+| `raw_cellgemma_readme_t0p7_2048` | `+0.3810` | `+0.5490` | `+0.5842` | `0.1030` | `—` |
+| `mean_shift_baseline` | `+0.4449` | `+0.5954` | `+0.6600` | **`0.0905`** | `3/4` |
+| `system_pb_fsm_single_t0p7_2048` | `+0.4292` | `+0.6134` | `+0.6545` | `0.0975` | **`4/4`** |
+| **`system_wiener_native_len_2048`** (no floor, 0 fit) | **`+0.4858`** | `+0.6372` | **`+0.6932`** | `0.0906` | **`4/4` (`+0.1048`)** |
+| `system_wiener_floor550_2048` (0 fit) | `+0.4892` | `+0.6324` | `+0.6874` | `0.0923` | **`4/4` (`+0.1081`)** |
+| **`system_wiener_floor550_biokd_2048`** (0 fit, fixed $\alpha=0.20$) | **`+0.4981`** | **`+0.7067`** | `+0.6874` | `0.0921` | **`4/4` (`+0.1171`)** |
 
 ### 3. Cross-Cell Generalization & Zero-Shot `K562 → HepG2 / Jurkat / RPE1` Transfer (`N=12`, `max_new_tokens=512`)
 
 Evaluated on 12 unseen perturbations across **HepG2** (`PSMB5`, `TPT1`, `LYRM4`, `SLC1A5`), **Jurkat** (`BUD13`, `GTPBP4`, `DBF4`, `SLC1A5`), and **RPE1** (`PSMB3`, `BTF3`, `UBR4`, `SLC1A5`), where even the Raw baseline receives identical pseudobulk control conditioning:
 
-| Method (Pooled across HepG2 + Jurkat + RPE1, `N=12`) | Pearson Δ | DEG50 | Prec@50 | RMSE | Wins vs Pseudobulk Raw |
-|---|---:|---:|---:|---:|---:|
-| `mean_shift_baseline` | `+0.3190` | `+0.3357` | `0.257` | `0.1109` | `2/12` |
-| `raw_t0p7_pseudobulk_unconstrained` | `+0.3469` | `+0.4620` | `0.292` | `0.1127` | `—` |
-| `system_wiener_zero_fit` (0 fit) | `+0.3700` | `+0.4729` | `0.323` | `0.1110` | `9/12` |
-| `system_wiener_biokd_zero_fit` (0 fit, $\alpha=0.20$) | `+0.3803` | `+0.5660` | **`0.332`** | `0.1103` | `10/12` |
-| `k562_fit_zeroshot_no_kd` (**fit on K562 only**) | `+0.3690` | `+0.4703` | `0.320` | `0.1017` | `9/12` |
-| **`k562_fit_zeroshot_biokd`** (**fit on K562 only**) | **`+0.3901`** | **`+0.6248`** | `0.330` | **`0.1007`** | **`12/12` (`100%`)** |
+| Method (Pooled across HepG2 + Jurkat + RPE1, `N=12`) | Pearson Δ | Paired Δ vs Raw [95% CI] | DEG50 | DEG50 (Excl. Target) | Prec@50 | RMSE | Wins vs Raw |
+|---|---:|---|---:|---:|---:|---:|---:|
+| `mean_shift_baseline` | `+0.3190` | `-0.0279 [-0.0429, -0.0129]` | `+0.3357` | `+0.3360` | `0.257` | `0.1109` | `2/12` |
+| `raw_t0p7_pseudobulk_unconstrained` | `+0.3469` | `—` | `+0.4620` | `+0.4163` | `0.292` | `0.1127` | `—` |
+| `system_wiener_zero_fit` (0 fit) | `+0.3700` | `+0.0231 [+0.0025, +0.0432]` | `+0.4729` | **`+0.4471`** | `0.323` | `0.1110` | `9/12` |
+| `system_wiener_biokd_zero_fit` (0 fit, fixed $\alpha=0.20$) | `+0.3803` | `+0.0334 [+0.0125, +0.0552]` | `+0.5660` | **`+0.4471`** | **`0.332`** | `0.1103` | `10/12` |
+| `k562_fit_zeroshot_no_kd` (**fit on K562 only**) | `+0.3690` | `+0.0222 [+0.0019, +0.0419]` | `+0.4703` | `+0.4451` | `0.320` | `0.1017` | `9/12` |
+| **`k562_fit_zeroshot_biokd`** (**fit on K562 only**) | **`+0.3901`** | **`+0.0432 [+0.0253, +0.0665]`** | **`+0.6248`** | `+0.4439` | `0.330` | **`0.1007`** | **`12/12` (`100%`)** |
+
+> Notice `DEG50 (Excl. Target)` separates downstream accuracy from direct target silencing: removing the single target gene leaves `DEG50` gains over Pseudobulk Raw (`+0.4471` / `+0.4439` vs `+0.4163`) and Mean-Shift (`+0.3360`) intact while showing that the larger jump from `+0.47` to `+0.62` in unmasked `DEG50` is target-locus driven. Paired 95% CIs vs `mean_shift_baseline` are `[+0.0223, +0.0809]` (`system_wiener_zero_fit`, `11/12`) and `[+0.0416, +0.1072]` (`k562_fit_zeroshot_biokd`, `12/12`).
 
 ---
 

@@ -24,7 +24,7 @@ from .assets import (
     reconstruct_expression,
     reconstruct_wiener_ensemble,
 )
-from .calibrate import evaluate_leave_one_out_hybrid, score_lfc_predictions
+from .calibrate import evaluate_leave_one_out_hybrid, paired_bootstrap_ci, score_lfc_predictions
 from .fsm import CellGemmaPlusEngine
 from .types import (
     ControlCellState,
@@ -334,8 +334,12 @@ def run_benchmark(
             m: round(float(np.nanmean([r[m] for r in rows])), 6) for m in rows[0].keys()
         }
     raw_p = summary["raw_cellgemma_readme_t0p7"]["pearson_delta"]
+    raw_p_arr = [r["pearson_delta"] for r in per_arm_scores["raw_cellgemma_readme_t0p7"]]
     for arm, rows in per_arm_scores.items():
         summary[arm]["mean_pearson_gain_vs_raw_t0p7"] = round(summary[arm]["pearson_delta"] - raw_p, 6)
+        summary[arm]["paired_gain_vs_raw_ci95"] = paired_bootstrap_ci(
+            [r["pearson_delta"] for r in rows], raw_p_arr
+        )
         summary[arm]["wins_vs_raw_t0p7"] = sum(
             1 for r_a, r_r in zip(rows, per_arm_scores["raw_cellgemma_readme_t0p7"]) if r_a["pearson_delta"] > r_r["pearson_delta"]
         )
@@ -395,6 +399,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(
             f"{arm:42s} | Pearson={stats['pearson_delta']:+.4f} "
             f"| DEG50={stats['deg50_pearson']:+.4f} "
+            f"| DEG50xT={stats['deg50_pearson_excl_target']:+.4f} "
             f"| Prec@50={stats['precision_at_50']:.3f} "
             f"| RMSE={stats['rmse']:.4f} "
             f"| GainVsRaw={stats['mean_pearson_gain_vs_raw_t0p7']:+.4f} "

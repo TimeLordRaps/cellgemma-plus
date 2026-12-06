@@ -104,17 +104,19 @@ def _fallback_apply_packed_token_mask_inplace(
     byte_idx = token_ids // 8
     bit_shift = token_ids % 8
 
-    allowed_counts: List[int] = []
+    buf = bytearray(len(masks) * expected_bytes)
     for row_index, packed_mask in enumerate(masks):
         if len(packed_mask) < expected_bytes:
             raise ValueError(
                 f"packed mask has {len(packed_mask)} bytes; vocab_size={vocab_size} needs {expected_bytes}"
             )
-        packed = torch.tensor(list(packed_mask[:expected_bytes]), dtype=torch.uint8, device=rows.device)
-        allowed = ((packed[byte_idx] >> bit_shift) & 1).bool()
-        rows[row_index].masked_fill_(~allowed, float("-inf"))
-        allowed_counts.append(int(allowed.sum().item()))
-    return tuple(allowed_counts)
+        start = row_index * expected_bytes
+        buf[start : start + expected_bytes] = packed_mask[:expected_bytes]
+
+    packed_batch = torch.frombuffer(buf, dtype=torch.uint8).view(len(masks), expected_bytes).to(rows.device)
+    allowed_mask = ((packed_batch[:, byte_idx] >> bit_shift) & 1).bool()
+    rows.masked_fill_(~allowed_mask, float("-inf"))
+    return tuple(int(c) for c in allowed_mask.sum(dim=1).tolist())
 
 
 def apply_packed_token_mask_inplace(
@@ -629,6 +631,8 @@ class ConstrainedStepProcessor:
                 return mask_bytes, comp.gene_base_allowed_count - len(seen_gene_ids), False, False
             return comp.gene_base_mask, comp.gene_base_allowed_count, False, False
         if state == _STATE_EXPECT_SEP_OR_STOP:
+            if comp.prevent_duplicate_genes and len(seen_gene_ids) >= comp.gene_base_allowed_count:
+                return comp.stop_only_mask, comp.stop_only_allowed_count, True, False
             return comp.sep_or_stop_mask, comp.sep_or_stop_allowed_count, True, False
         if state == _STATE_STOPPED:
             return comp.stop_only_mask, comp.stop_only_allowed_count, True, True
@@ -678,8 +682,9 @@ class ConstrainedStepProcessor:
                 self._observed_prefixes_by_row[b].add(cur_len)
                 state = self._row_states[b]
                 seen_ids = self._row_seen_sets[b]
+                exhausted = comp.prevent_duplicate_genes and len(seen_ids) >= comp.gene_base_allowed_count
                 if state == _STATE_EXPECT_GENE:
-                    if comp.prevent_duplicate_genes and len(seen_ids) >= comp.gene_base_allowed_count:
+                    if exhausted:
                         self._batch_allowed_buf[b].copy_(stop_only_bool)
                         accepting, stopped, allowed_cnt = True, False, comp.stop_only_allowed_count
                     else:
@@ -687,6 +692,9 @@ class ConstrainedStepProcessor:
                         accepting = False
                         stopped = False
                         allowed_cnt = comp.gene_base_allowed_count - (len(seen_ids) if comp.prevent_duplicate_genes else 0)
+                elif state == _STATE_EXPECT_SEP_OR_STOP and exhausted:
+                    self._batch_allowed_buf[b].copy_(stop_only_bool)
+                    accepting, stopped, allowed_cnt = True, False, comp.stop_only_allowed_count
                 else:
                     self._batch_allowed_buf[b].copy_(gpu_masks[state])
                     stopped = state == _STATE_STOPPED
@@ -940,7 +948,15 @@ class CellGemmaPlusEngine:
                 raise RuntimeError(f"Already loaded in {self.dtype_name!r}, requested {dtype_name!r}")
             return
 
+        import transformers
         from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        ver_match = re.match(r"^(\d+)\.(\d+)", str(getattr(transformers, "__version__", "0.0")))
+        if ver_match and (int(ver_match.group(1)), int(ver_match.group(2))) < (4, 56):
+            raise RuntimeError(
+                f"cellgemma-plus requires transformers>=4.56 for dtype= support in from_pretrained(); "
+                f"found transformers=={transformers.__version__}"
+            )
 
         dtype_map = {"bfloat16": torch.bfloat16, "float16": torch.float16, "float32": torch.float32}
         if dtype_name not in dtype_map:

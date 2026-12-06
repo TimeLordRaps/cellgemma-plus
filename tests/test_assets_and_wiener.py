@@ -184,3 +184,91 @@ def test_biophysical_kd_delta_conservation_and_wiener_hook() -> None:
     np.testing.assert_allclose(w_kd.prediction.reconstruction.predicted_lfc[3], exp_d, atol=1e-6)
     assert w_kd.prediction.reconstruction.non_negative_expression
     assert w_kd.prediction.reconstruction.max_additive_residual_error < 1e-5
+
+
+def test_pseudobulk_from_mapping_coverage_and_max_missing() -> None:
+    ext = build_pseudobulk_from_mapping(
+        "hepg2",
+        {"g1": 1.8},
+        reference_genes=["G1", "G2", "G3", "G4"],
+        max_missing_fraction=0.75,
+    )
+    assert "coverage=1/4" in ext.provenance
+    np.testing.assert_allclose(ext.expression, [1.8, 0.0, 0.0, 0.0])
+
+    with pytest.raises(ValueError, match="missing"):
+        build_pseudobulk_from_mapping(
+            "hepg2",
+            {"g1": 1.8},
+            reference_genes=["G1", "G2", "G3", "G4"],
+            max_missing_fraction=0.50,
+        )
+
+
+def test_wiener_diagnostics_clipping_warnings_and_ensemble_hash() -> None:
+    ctrl = ControlCellState(
+        cell_id="pb_clip",
+        dataset="k562",
+        genes=("G1", "G2", "G3", "G4"),
+        expression=np.array([0.01, 1.5, 1.0, 0.5], dtype=np.float32),
+    )
+    dec_neg = ExpressionDecoder(12, [16, 16])
+    with torch.no_grad():
+        for p in dec_neg.parameters():
+            p.zero_()
+        last_lin = dec_neg.mlp[-1]
+        assert isinstance(last_lin, torch.nn.Linear)
+        last_lin.bias.fill_(-0.5)
+    dec_neg.eval()
+    assets = DecoderAssets(
+        dataset="k562",
+        decoder=dec_neg,
+        mean_deltas={"G1": 0.5, "G2": 0.05, "G3": -0.02, "G4": 0.0},
+        config={"input_dim": 12, "hidden_dims": [16, 16]},
+        config_sha256="cfg",
+        weights_sha256="w",
+        mean_deltas_sha256="m",
+    )
+    pert = SmallMoleculePerturbation("Drug", "CCO", 1.0)
+    bundle = build_prompt(ctrl, pert, assets.mean_deltas)
+    preds = [
+        PredictionBundle(
+            prediction_id=f"c_{i}",
+            control=ctrl,
+            perturbation=pert.to_jsonable(),
+            prompt_bundle=bundle,
+            raw_text=rt,
+            reconstruction=reconstruct_expression(rt, ctrl, bundle, assets, effective_len_floor=550),
+        )
+        for i, rt in enumerate(["-G1", "-G1 +G2"])
+    ]
+    w_clip = reconstruct_wiener_ensemble(preds, residual_weight=1.0, mean_shift_weight=0.1, wiener_tau=1.0)
+    assert w_clip.clipped_to_zero_genes >= 1
+    assert w_clip.snr_sample_count == 2
+    assert len(w_clip.raw_ensemble_sha256) == 64
+    assert any("clipped" in w.lower() for w in w_clip.warnings)
+
+    # Hash changes when raw ensemble text changes
+    preds_diff = list(preds[:1]) + [
+        PredictionBundle(
+            prediction_id="c_diff",
+            control=ctrl,
+            perturbation=pert.to_jsonable(),
+            prompt_bundle=bundle,
+            raw_text="+G2 -G4",
+            reconstruction=reconstruct_expression("+G2 -G4", ctrl, bundle, assets, effective_len_floor=550),
+        )
+    ]
+    w_diff = reconstruct_wiener_ensemble(preds_diff, residual_weight=0.5, wiener_tau=1.0)
+    assert w_diff.raw_ensemble_sha256 != w_clip.raw_ensemble_sha256
+
+    # n_samples == 1 + unknown knockdown target emits explicit warnings
+    w_single = reconstruct_wiener_ensemble(
+        preds[:1],
+        residual_weight=0.5,
+        knockdown_target_gene="NOT_IN_PANEL",
+        knockdown_remaining_fraction=0.20,
+    )
+    assert w_single.snr_sample_count == 1
+    assert any("n_samples < 2" in w for w in w_single.warnings)
+    assert any("NOT_IN_PANEL" in w for w in w_single.warnings)

@@ -71,6 +71,11 @@ def score_lfc_predictions(
     true_top50_idx = np.argsort(np.abs(y))[::-1][:k50]
     pred_top50_idx = np.argsort(np.abs(p))[::-1][:k50]
     deg50_pearson = safe_pearson(p[true_top50_idx], y[true_top50_idx])
+    if target_gene_idx is not None:
+        excl_idx = np.array([int(i) for i in true_top50_idx if int(i) != int(target_gene_idx)], dtype=np.int64)
+        deg50_pearson_excl_target = safe_pearson(p[excl_idx], y[excl_idx])
+    else:
+        deg50_pearson_excl_target = deg50_pearson
     deg50_sign_acc = float(np.mean(np.sign(p[true_top50_idx]) == np.sign(y[true_top50_idx])))
     precision_at_50 = float(len(set(true_top50_idx.tolist()) & set(pred_top50_idx.tolist())) / k50)
 
@@ -84,6 +89,7 @@ def score_lfc_predictions(
     return {
         "pearson_delta": round(pearson_all, 6),
         "deg50_pearson": round(deg50_pearson, 6),
+        "deg50_pearson_excl_target": round(deg50_pearson_excl_target, 6),
         "deg200_pearson": round(deg200_pearson, 6),
         "deg50_sign_acc": round(deg50_sign_acc, 6),
         "precision_at_50": round(precision_at_50, 6),
@@ -91,6 +97,46 @@ def score_lfc_predictions(
         "target_gene_pred_lfc": round(target_pred, 6),
         "target_gene_true_lfc": round(target_true, 6),
     }
+
+
+def paired_bootstrap_ci(
+    values_a: Sequence[float],
+    values_b: Optional[Sequence[float]] = None,
+    *,
+    n_boot: int = 10000,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """Compute percentile bootstrap CI for mean(a) or paired difference mean(a - b)."""
+    a = np.asarray(values_a, dtype=np.float64)
+    if values_b is not None:
+        b = np.asarray(values_b, dtype=np.float64)
+        if a.shape != b.shape:
+            raise ValueError(f"Paired arrays must match in shape, got {a.shape} vs {b.shape}")
+        diff = a - b
+        wins = int(np.sum(a > b))
+    else:
+        diff = a
+        wins = None
+    valid = diff[np.isfinite(diff)]
+    n = int(valid.size)
+    if n == 0:
+        return {"mean": float("nan"), "ci_low": float("nan"), "ci_high": float("nan"), "n": 0, "n_boot": 0}
+    rng = np.random.default_rng(int(seed))
+    idx = rng.integers(0, n, size=(int(n_boot), n))
+    boot_means = valid[idx].mean(axis=1)
+    lo_q = 100.0 * (float(alpha) / 2.0)
+    hi_q = 100.0 * (1.0 - float(alpha) / 2.0)
+    out: Dict[str, Any] = {
+        "mean": round(float(np.mean(valid)), 6),
+        "ci_low": round(float(np.percentile(boot_means, lo_q)), 6),
+        "ci_high": round(float(np.percentile(boot_means, hi_q)), 6),
+        "n": n,
+        "n_boot": int(n_boot),
+    }
+    if wins is not None:
+        out["wins"] = wins
+    return out
 
 
 @dataclass(frozen=True)

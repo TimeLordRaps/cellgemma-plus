@@ -5,6 +5,7 @@ import numpy as np
 from cellgemma_plus import (
     CalibratedResidualHybrid,
     evaluate_leave_one_out_hybrid,
+    paired_bootstrap_ci,
     score_lfc_predictions,
 )
 
@@ -73,3 +74,36 @@ def test_oof_calibrator_strictly_non_leaking_and_recovers_truth() -> None:
     )
     zeroshot = cal.predict_lfc(mean_shift=mean_shift, wiener_residual=wiener_res[4], knockdown_mask=kd_mask[4])
     assert score_lfc_predictions(zeroshot, obs[4], target_gene_idx=4)["pearson_delta"] > 0.90
+
+
+def test_deg50_pearson_excl_target_separates_downstream_from_target() -> None:
+    rng = np.random.default_rng(7)
+    n_genes = 80
+    obs = np.zeros(n_genes, dtype=np.float64)
+    pred = np.zeros(n_genes, dtype=np.float64)
+    # Huge target knockdown dominates top-50 Pearson when included
+    obs[0] = -8.0
+    pred[0] = -8.0
+    # Downstream top-49 DEGs are negatively correlated with truth
+    downstream_true = np.linspace(0.5, -0.5, 49)
+    obs[1:50] = downstream_true + rng.normal(0.0, 0.02, size=49)
+    pred[1:50] = -downstream_true
+
+    scores = score_lfc_predictions(pred, obs, target_gene_idx=0)
+    assert "deg50_pearson_excl_target" in scores
+    assert scores["deg50_pearson"] > 0.70
+    assert scores["deg50_pearson_excl_target"] < -0.80
+
+    no_tgt = score_lfc_predictions(pred, obs, target_gene_idx=None)
+    assert no_tgt["deg50_pearson_excl_target"] == no_tgt["deg50_pearson"]
+
+
+def test_paired_bootstrap_ci_deterministic_and_bounded() -> None:
+    a = [0.35, 0.42, 0.28, 0.51, 0.39, 0.44]
+    b = [0.30, 0.36, 0.25, 0.45, 0.35, 0.40]
+    res1 = paired_bootstrap_ci(a, b, n_boot=2000, seed=42)
+    res2 = paired_bootstrap_ci(a, b, n_boot=2000, seed=42)
+    assert res1 == res2
+    assert res1["n"] == 6 and res1["wins"] == 6
+    assert res1["ci_low"] > 0.0
+    assert res1["ci_low"] <= res1["mean"] <= res1["ci_high"]

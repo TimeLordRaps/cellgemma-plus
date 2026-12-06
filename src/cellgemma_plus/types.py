@@ -421,6 +421,10 @@ class WienerEnsembleResult:
     mean_jaccard_topk: float
     nonzero_residual_genes: int
     suppressed_noisy_genes: int
+    clipped_to_zero_genes: int = 0
+    snr_sample_count: int = 1
+    warnings: Tuple[str, ...] = ()
+    raw_ensemble_sha256: str = ""
 
     def _repr_html_(self) -> str:
         from .viz import render_prediction_card_html

@@ -240,19 +240,21 @@
         { arm: "wiener0", label: "CellGemma+ Wiener (Zero-Fit)", role: "cyan", ...s.system_wiener_zero_fit },
         { arm: "oof_nokd", label: "CellGemma+ LOO (No KD Prior)", role: "emerald", ...s.pooled14_oof_wiener_no_kd },
         { arm: "oof_kd", label: "CellGemma+ LOO (+KD Prior)", role: "emerald", ...s.pooled14_oof_wiener_plus_kd },
+        ...(s.nested_loo_calibrated_biokd ? [{ arm: "nested_cal", label: "CellGemma+ Nested LOO-CV", role: "emerald", ...s.nested_loo_calibrated_biokd }] : []),
       ];
     }
     if (state.regime === "c1_to_c2") {
+      const zs = d.k562_c1_to_c2_zeroshot;
       const rawC2 = Object.values(d.k562_c2_per_pert).map(p => p.raw_cellgemma_readme_t0p7);
       const msC2 = Object.values(d.k562_c2_per_pert).map(p => p.mean_shift_baseline);
       const wfC2 = Object.values(d.k562_c2_per_pert).map(p => p.system_wiener_zero_fit);
       const avg = (arr, k) => arr.reduce((acc, r) => acc + Number(r[k] || 0), 0) / arr.length;
-      const zNokd = d.k562_c1_to_c2_zeroshot.c1_fit_to_c2_zero_shot_no_kd.cohort2_summary;
-      const zKd = d.k562_c1_to_c2_zeroshot.c1_fit_to_c2_zero_shot_plus_kd.cohort2_summary;
+      const zNokd = zs.c1_fit_to_c2_zero_shot_no_kd.cohort2_summary;
+      const zKd = zs.c1_fit_to_c2_zero_shot_plus_kd.cohort2_summary;
       return [
-        { label: "Raw CellGemma (T=0.7, free)", role: "amber", pearson_delta: avg(rawC2, "pearson_delta"), deg50_pearson: avg(rawC2, "deg50_pearson"), precision_at_50: avg(rawC2, "precision_at_50"), rmse: avg(rawC2, "rmse"), wins_vs_raw_t0p7: 0, n_perts: 6 },
-        { label: "Mean-Shift Baseline (No LLM)", role: "slate", pearson_delta: avg(msC2, "pearson_delta"), deg50_pearson: avg(msC2, "deg50_pearson"), precision_at_50: avg(msC2, "precision_at_50"), rmse: avg(msC2, "rmse"), wins_vs_raw_t0p7: 5, n_perts: 6 },
-        { label: "CellGemma+ Wiener (Zero-Fit)", role: "cyan", pearson_delta: avg(wfC2, "pearson_delta"), deg50_pearson: avg(wfC2, "deg50_pearson"), precision_at_50: avg(wfC2, "precision_at_50"), rmse: avg(wfC2, "rmse"), wins_vs_raw_t0p7: 6, n_perts: 6 },
+        { label: "Raw CellGemma (T=0.7, free)", role: "amber", pearson_delta: avg(rawC2, "pearson_delta"), deg50_pearson: avg(rawC2, "deg50_pearson"), deg50_pearson_excl_target: zs.raw_t0p7_c2_deg50_excl_target, precision_at_50: avg(rawC2, "precision_at_50"), rmse: avg(rawC2, "rmse"), wins_vs_raw_t0p7: 0, n_perts: 6 },
+        { label: "Mean-Shift Baseline (No LLM)", role: "slate", pearson_delta: avg(msC2, "pearson_delta"), deg50_pearson: avg(msC2, "deg50_pearson"), deg50_pearson_excl_target: zs.mean_shift_c2_deg50_excl_target, precision_at_50: avg(msC2, "precision_at_50"), rmse: avg(msC2, "rmse"), wins_vs_raw_t0p7: 5, n_perts: 6 },
+        { label: "CellGemma+ Wiener (Zero-Fit)", role: "cyan", pearson_delta: avg(wfC2, "pearson_delta"), deg50_pearson: avg(wfC2, "deg50_pearson"), deg50_pearson_excl_target: zs.wiener_zero_fit_c2_deg50_excl_target, precision_at_50: avg(wfC2, "precision_at_50"), rmse: avg(wfC2, "rmse"), wins_vs_raw_t0p7: 6, n_perts: 6 },
         { label: "Zero-Shot C1→C2 (No KD Prior)", role: "emerald", ...zNokd },
         { label: "Zero-Shot C1→C2 (+KD Prior)", role: "emerald", ...zKd },
       ];
@@ -391,6 +393,18 @@
       ctx.textAlign = "left";
       ctx.fillText((key === "rmse" || key === "precision_at_50" ? fmtPlain(val, 4) : fmt(val, 4)), padL + bw + 8, barY + (compact ? 13 : 15));
 
+      const tipRows = [
+        ["Pearson Δ", fmt(r.pearson_delta, 4)],
+        ["DEG50", fmt(r.deg50_pearson, 4)],
+        ["DEG50 (No Target)", r.deg50_pearson_excl_target != null ? fmt(r.deg50_pearson_excl_target, 4) : "—"],
+        ["Prec@50", fmtPlain(r.precision_at_50, 3)],
+        ["RMSE", fmtPlain(r.rmse, 4)],
+        ["Wins vs Raw", `${r.wins_vs_raw_t0p7 ?? "—"}/${r.n_perts ?? "?"}`],
+      ];
+      if (r.paired_gain_vs_raw_ci95 && r.role !== "amber") {
+        const gci = r.paired_gain_vs_raw_ci95;
+        tipRows.push(["Δ vs Raw (95% CI)", `[${fmt(gci.ci_low, 4)}, ${fmt(gci.ci_high, 4)}]`]);
+      }
       hits.push({
         kind: "rect",
         x: padL,
@@ -398,13 +412,7 @@
         w: pw,
         h: 28,
         title: r.label,
-        rows: [
-          ["Pearson Δ", fmt(r.pearson_delta, 4)],
-          ["DEG50", fmt(r.deg50_pearson, 4)],
-          ["Prec@50", fmtPlain(r.precision_at_50, 3)],
-          ["RMSE", fmtPlain(r.rmse, 4)],
-          ["Wins vs Raw", `${r.wins_vs_raw_t0p7 ?? "—"}/${r.n_perts ?? "?"}`],
-        ],
+        rows: tipRows,
       });
     });
     state.canvasHits.set(canvas.id, hits);
@@ -415,6 +423,7 @@
       <th>Method / Configuration</th>
       <th class="num">Pearson Δ</th>
       <th class="num">DEG50</th>
+      <th class="num">DEG50 (No Tgt)</th>
       <th class="num">Prec@50</th>
       <th class="num">RMSE ↓</th>
       <th class="num">Wins vs Raw</th>
@@ -426,10 +435,12 @@
       const rmseBest = Math.abs((r.rmse || 99) - bestRmse) < 1e-6;
       const winText = r.role === "amber" ? '<span class="badge warn">Baseline</span>'
         : `<span class="badge win">${r.wins_vs_raw_t0p7 ?? "—"}/${r.n_perts ?? "?"}</span>`;
+      const exclTxt = r.deg50_pearson_excl_target != null ? fmt(r.deg50_pearson_excl_target, 4) : "—";
       return `<tr>
         <td><strong>${escapeHtml(r.label)}</strong></td>
         <td class="num ${pBest ? "text-emerald" : ""}">${fmt(r.pearson_delta, 4)}</td>
         <td class="num">${fmt(r.deg50_pearson, 4)}</td>
+        <td class="num">${exclTxt}</td>
         <td class="num">${fmtPlain(r.precision_at_50, 3)}</td>
         <td class="num ${rmseBest ? "text-cyan" : ""}">${fmtPlain(r.rmse, 4)}</td>
         <td class="num">${winText}</td>

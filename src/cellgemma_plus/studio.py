@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import argparse
 import functools
+import ipaddress
 import json
 import mimetypes
 import os
+import sys
 import threading
 import time
+import warnings
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
 import torch
@@ -37,6 +40,44 @@ from .viz import (
 )
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_REQUEST_BYTES = 16 * 1024 * 1024
+
+
+class _PayloadTooLargeError(ValueError):
+    """Raised when an HTTP POST body exceeds the configured byte limit."""
+
+
+def _is_loopback_host(host: str) -> bool:
+    h = str(host or "").strip().lower().strip("[]")
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_host_header(raw_host: str) -> Optional[Tuple[str, Optional[int]]]:
+    val = str(raw_host or "").strip()
+    if not val:
+        return None
+    if val.startswith("["):
+        end = val.find("]")
+        if end < 0:
+            return None
+        host = val[1:end].lower()
+        rest = val[end + 1 :]
+        if not rest:
+            return host, None
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host, int(rest[1:])
+        return None
+    if ":" in val:
+        host_part, port_part = val.rsplit(":", 1)
+        if not port_part.isdigit():
+            return None
+        return host_part.lower(), int(port_part)
+    return val.lower(), None
 
 
 class StudioAppState:
@@ -49,10 +90,16 @@ class StudioAppState:
         dtype: str = "bfloat16",
         allow_cpu: bool = True,
         showcase_override: Optional[Dict[str, Any]] = None,
+        max_request_bytes: int = MAX_REQUEST_BYTES,
+        bind_host: str = "127.0.0.1",
+        bound_port: int = 8765,
     ) -> None:
         self.model_dir = Path(model_dir) if model_dir is not None else None
         self.dtype = dtype
         self.allow_cpu = allow_cpu
+        self.max_request_bytes = max(1, int(max_request_bytes))
+        self.bind_host = str(bind_host)
+        self.bound_port = int(bound_port)
         self._lock = threading.Lock()
         self._engine: Optional[CellGemmaPlusEngine] = None
         self._data: Dict[str, Any] = showcase_override if showcase_override is not None else load_showcase_data()
@@ -107,8 +154,11 @@ class StudioAppState:
             engine = self._get_engine()
             try:
                 ctrl = build_pseudobulk_control(dataset, model_dir=engine.model_dir)
-            except KeyError:
-                ctrl = load_control_sample("k562", 0, model_dir=engine.model_dir)
+            except KeyError as exc:
+                raise ValueError(
+                    f"Dataset {dataset!r} has no reference control cells in controls_sample.json; "
+                    "refusing silent K562 fallback."
+                ) from exc
             t0 = time.perf_counter()
             res = engine.predict_wiener(
                 ctrl,
@@ -182,12 +232,73 @@ def _make_handler(app_state: StudioAppState) -> type[BaseHTTPRequestHandler]:
             raw = json.dumps(obj, allow_nan=False).encode("utf-8")
             self._send_bytes(raw, "application/json; charset=utf-8", status=status)
 
+        def _validate_host_and_origin(self) -> bool:
+            parsed_host = _parse_host_header(self.headers.get("Host", ""))
+            if parsed_host is None:
+                self._send_json({"ok": False, "error": "Missing or malformed Host header"}, HTTPStatus.FORBIDDEN)
+                return False
+            hdr_host, hdr_port = parsed_host
+            expected_port = int(getattr(self.server, "server_address", (None, app_state.bound_port))[1])
+            is_loopback = _is_loopback_host(app_state.bind_host)
+
+            if is_loopback:
+                if not _is_loopback_host(hdr_host):
+                    self._send_json({"ok": False, "error": f"Disallowed Host {hdr_host!r}"}, HTTPStatus.FORBIDDEN)
+                    return False
+                if hdr_port is not None and hdr_port != expected_port:
+                    self._send_json({"ok": False, "error": "Host port mismatch"}, HTTPStatus.FORBIDDEN)
+                    return False
+            else:
+                allowed = {app_state.bind_host.lower().strip("[]"), "127.0.0.1", "localhost", "::1"}
+                if app_state.bind_host not in ("0.0.0.0", "::", "") and hdr_host not in allowed:
+                    self._send_json({"ok": False, "error": f"Disallowed Host {hdr_host!r}"}, HTTPStatus.FORBIDDEN)
+                    return False
+
+            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                self._send_json({"ok": False, "error": "Cross-site requests are forbidden"}, HTTPStatus.FORBIDDEN)
+                return False
+
+            raw_origin = self.headers.get("Origin")
+            if raw_origin is not None:
+                orig = raw_origin.strip()
+                if not orig or orig.lower() == "null":
+                    self._send_json({"ok": False, "error": "Null or empty Origin forbidden"}, HTTPStatus.FORBIDDEN)
+                    return False
+                po = urlparse(orig)
+                o_host = (po.hostname or "").lower()
+                if po.scheme not in ("http", "https") or not o_host:
+                    self._send_json({"ok": False, "error": "Malformed Origin"}, HTTPStatus.FORBIDDEN)
+                    return False
+                if is_loopback:
+                    if not _is_loopback_host(o_host) or (po.port is not None and po.port != expected_port):
+                        self._send_json({"ok": False, "error": f"Disallowed Origin {orig!r}"}, HTTPStatus.FORBIDDEN)
+                        return False
+                elif o_host != hdr_host or (po.port is not None and po.port != expected_port):
+                    self._send_json({"ok": False, "error": f"Origin mismatch {orig!r}"}, HTTPStatus.FORBIDDEN)
+                    return False
+            return True
+
         def _read_json(self) -> Dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                return {}
+            try:
+                length = int(raw_len.strip())
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header") from exc
+            if length < 0:
+                raise ValueError("Negative Content-Length header")
+            if length > app_state.max_request_bytes:
+                raise _PayloadTooLargeError(
+                    f"Request body {length} bytes exceeds limit of {app_state.max_request_bytes} bytes"
+                )
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return dict(json.loads(raw.decode("utf-8")))
 
         def do_GET(self) -> None:
+            if not self._validate_host_and_origin():
+                return
             path = urlparse(self.path).path
             if path in ("/", "/index.html"):
                 self._send_bytes((_STATIC_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
@@ -214,6 +325,15 @@ def _make_handler(app_state: StudioAppState) -> type[BaseHTTPRequestHandler]:
             self._send_json({"ok": False, "error": "Unknown endpoint"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
+            if not self._validate_host_and_origin():
+                return
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                self._send_json(
+                    {"ok": False, "error": "Content-Type must be application/json"},
+                    HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                )
+                return
             path = urlparse(self.path).path
             try:
                 req = self._read_json()
@@ -227,6 +347,8 @@ def _make_handler(app_state: StudioAppState) -> type[BaseHTTPRequestHandler]:
                     self._send_bytes(doc.encode("utf-8"), "text/html; charset=utf-8")
                 else:
                     self._send_json({"ok": False, "error": "Unknown endpoint"}, HTTPStatus.NOT_FOUND)
+            except _PayloadTooLargeError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
             except Exception as exc:
                 self._send_json({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, HTTPStatus.BAD_REQUEST)
 
@@ -240,11 +362,28 @@ def create_studio_server(
     model_dir: Optional[str | Path] = None,
     dtype: str = "bfloat16",
     showcase_override: Optional[Dict[str, Any]] = None,
+    max_request_bytes: int = MAX_REQUEST_BYTES,
 ) -> ThreadingHTTPServer:
     """Instantiate a local ThreadingHTTPServer serving CellGemma+ Observatory."""
-    state = StudioAppState(model_dir=model_dir, dtype=dtype, showcase_override=showcase_override)
+    if not _is_loopback_host(host):
+        msg = (
+            f"SECURITY WARNING: Binding CellGemma+ Studio to non-loopback address {host!r}:{port}. "
+            "Endpoints are unauthenticated and expose local GPU inference."
+        )
+        warnings.warn(msg, UserWarning, stacklevel=2)
+        print(msg, file=sys.stderr, flush=True)
+    state = StudioAppState(
+        model_dir=model_dir,
+        dtype=dtype,
+        showcase_override=showcase_override,
+        max_request_bytes=max_request_bytes,
+        bind_host=host,
+        bound_port=port,
+    )
     handler = _make_handler(state)
-    return ThreadingHTTPServer((host, port), handler)
+    srv = ThreadingHTTPServer((host, port), handler)
+    state.bound_port = int(srv.server_address[1])
+    return srv
 
 
 def launch_studio(

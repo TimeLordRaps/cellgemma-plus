@@ -161,3 +161,83 @@ def test_incremental_gpu_processor_matches_stateless_fsm_oracle() -> None:
         scores_ref = torch.ones((1, compiled.logits_vocab_size), dtype=torch.float32)
         _fallback_apply_packed_token_mask_inplace(scores_ref, mask_bytes)
         assert torch.equal(out_inc, scores_ref)
+
+
+def test_exhausted_panel_forces_stop_only_in_sep_or_stop() -> None:
+    from cellgemma_plus.fsm import _STATE_EXPECT_SEP_OR_STOP, _fsm_step_state
+
+    tok = _ToyTokenizer(["G1", "G2"])
+    compiled = compile_residual_mask_set(tok, ["G1", "G2"], prevent_duplicate_genes=True)
+    proc = ConstrainedStepProcessor(prompt_len=1, tokenizer=tok, apply_constraint=True, compiled=compiled)
+
+    # Walk step-by-step through "+G1 -G2" so every prefix is observed cleanly.
+    seq = [5, 10, 6, 11]
+    for step_idx in range(len(seq)):
+        s_step = torch.zeros((1, compiled.logits_vocab_size), dtype=torch.float32)
+        s_step[0, seq[step_idx]] = 4.0
+        proc(torch.tensor([[99] + seq[:step_idx]]), s_step)
+
+    state, seen = _fsm_step_state(seq, compiled)
+    assert state == _STATE_EXPECT_SEP_OR_STOP
+    assert len(seen) == compiled.gene_base_allowed_count
+
+    mask_bytes, allowed_cnt, accepting, stopped = proc._mask_for_state_bytes(state, seen)
+    assert mask_bytes == compiled.stop_only_mask
+    assert allowed_cnt == compiled.stop_only_allowed_count
+    assert accepting is True and stopped is False
+
+    scores = torch.zeros((1, compiled.logits_vocab_size), dtype=torch.float32)
+    scores[0, 5] = 50.0  # " +" delimiter must now be vetoed
+    scores[0, 6] = 45.0  # " -" delimiter must now be vetoed
+    scores[0, 7] = 40.0  # " " delimiter must now be vetoed
+    scores[0, 1] = 1.0   # <eos>
+    scores[0, 2] = 1.5   # <turn|>
+    out = proc(torch.tensor([[99] + seq]), scores)
+    assert out[0, 5] == float("-inf")
+    assert out[0, 6] == float("-inf")
+    assert out[0, 7] == float("-inf")
+    assert torch.isfinite(out[0, 1]) and torch.isfinite(out[0, 2])
+    assert proc.vetoed_top1_steps_by_row[0] == 1
+
+    # Emit EOS=1 next and finalize cleanly as POST_VALIDATED
+    s_end = torch.zeros((1, compiled.logits_vocab_size), dtype=torch.float32)
+    s_end[0, 1] = 5.0
+    proc(torch.tensor([[99] + seq + [1]]), s_end)
+    tel = proc.finalize_batch(
+        [seq + [1]],
+        raw_texts=["+G1 -G2"],
+        allowed_genes_set=frozenset({"G1", "G2"}),
+    )
+    assert tel[0]["constraint_outcome"] == "POST_VALIDATED"
+
+
+def test_fallback_mask_uses_torch_frombuffer_vectorized(monkeypatch) -> None:
+    tok = _ToyTokenizer(["G1", "G2"])
+    compiled = compile_residual_mask_set(tok, ["G1", "G2"], prevent_duplicate_genes=True)
+    orig_frombuffer = torch.frombuffer
+    calls = 0
+
+    def spy_frombuffer(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_frombuffer(*args, **kwargs)
+
+    monkeypatch.setattr(torch, "frombuffer", spy_frombuffer)
+    logits = torch.ones((2, compiled.logits_vocab_size), dtype=torch.float32)
+    counts = _fallback_apply_packed_token_mask_inplace(logits, [compiled.initial_mask, compiled.gene_base_mask])
+    assert calls >= 1
+    assert counts == (compiled.initial_allowed_count, compiled.gene_base_allowed_count)
+    assert torch.isfinite(logits[0, 1]) and logits[0, 10] == float("-inf")
+    assert torch.isfinite(logits[1, 10]) and logits[1, 5] == float("-inf")
+
+
+def test_pyproject_pins_transformers_456_for_dtype_kwarg() -> None:
+    import tomllib
+    from pathlib import Path
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    meta = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    hf_deps = meta["project"]["optional-dependencies"]["hf"]
+    t_spec = [d for d in hf_deps if d.startswith("transformers")]
+    assert len(t_spec) == 1
+    assert ">=4.56" in t_spec[0]

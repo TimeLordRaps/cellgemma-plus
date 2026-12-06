@@ -371,7 +371,10 @@ def run_multicell_validation(
     raw_all_rows = [per_cell_reports[ds]["per_perturbation"][g]["raw_t0p7_pseudobulk_unconstrained"] for ds in datasets for g in per_cell_reports[ds]["perturbations"]]
     for arm in all_arms:
         rows = [per_cell_reports[ds]["per_perturbation"][g][arm] for ds in datasets for g in per_cell_reports[ds]["perturbations"]]
-        pooled[arm] = {m: round(float(np.nanmean([r[m] for r in rows])), 6) for m in ("pearson_delta", "deg50_pearson", "precision_at_50", "rmse")}
+        pooled[arm] = {
+            m: round(float(np.nanmean([r[m] for r in rows])), 6)
+            for m in ("pearson_delta", "deg50_pearson", "deg50_pearson_excl_target", "precision_at_50", "rmse")
+        }
         pooled[arm]["gain_vs_raw"] = round(pooled[arm]["pearson_delta"] - float(np.mean([r["pearson_delta"] for r in raw_all_rows])), 6)
         pooled[arm]["wins_vs_raw"] = sum(1 for a, r in zip(rows, raw_all_rows) if a["pearson_delta"] > r["pearson_delta"])
         pooled[arm]["n_perts"] = len(rows)
