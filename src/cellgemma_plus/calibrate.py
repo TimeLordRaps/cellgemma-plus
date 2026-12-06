@@ -236,11 +236,18 @@ def evaluate_leave_one_out_hybrid(
     knockdown_masks: Optional[np.ndarray] = None,
     ridge_alpha: float = 2.0,
     include_knockdown_prior: bool = True,
+    manifold_denoiser: Optional["ManifoldWienerDenoiser"] = None,
+    manifold_blend: float = 0.5,
 ) -> Tuple[np.ndarray, Tuple[CalibratedResidualHybrid, ...]]:
     """Run strictly Out-of-Fold (Leave-One-Perturbation-Out) hybrid calibration."""
     n_perts = observed_deltas.shape[0]
     if n_perts < 2:
         raise ValueError("Need at least 2 perturbations for Leave-One-Out evaluation")
+    eff_residuals = (
+        manifold_denoiser.denoise(wiener_residuals, blend=manifold_blend)
+        if manifold_denoiser is not None
+        else wiener_residuals
+    )
     preds = np.zeros_like(observed_deltas, dtype=np.float32)
     models: List[CalibratedResidualHybrid] = []
     for te_idx in range(n_perts):
@@ -252,7 +259,7 @@ def evaluate_leave_one_out_hybrid(
         kd_te = knockdown_masks[te_idx] if knockdown_masks is not None else None
         model = CalibratedResidualHybrid.fit(
             mean_shifts=ms_tr,
-            wiener_residuals=wiener_residuals[tr_mask],
+            wiener_residuals=eff_residuals[tr_mask],
             observed_deltas=observed_deltas[tr_mask],
             knockdown_masks=kd_tr,
             ridge_alpha=ridge_alpha,
@@ -260,8 +267,211 @@ def evaluate_leave_one_out_hybrid(
         )
         preds[te_idx] = model.predict_lfc(
             mean_shift=ms_te,
-            wiener_residual=wiener_residuals[te_idx],
+            wiener_residual=eff_residuals[te_idx],
             knockdown_mask=kd_te,
         )
         models.append(model)
     return preds, tuple(models)
+
+
+R_KCAL_MOL_K = 1.98720425864083e-3
+
+
+@dataclass(frozen=True)
+class ManifoldWienerDenoiser:
+    """Cross-context orthogonal gene-eigenmanifold Wiener filter ``C(C + eta I)^-1``.
+
+    Fit strictly on non-target/reference perturbation deltas to suppress incoherent
+    residual decoding noise along biological co-expression modes without target leakage.
+    """
+
+    components: np.ndarray
+    mode_filter: np.ndarray
+    n_genes: int
+    n_components: int
+    eta: float
+    ridge_cov: float
+
+    @classmethod
+    def fit(
+        cls,
+        reference_deltas: np.ndarray,
+        *,
+        n_components: int = 128,
+        eta: float = 0.1,
+        ridge_cov: float = 0.05,
+    ) -> "ManifoldWienerDenoiser":
+        """Learn orthogonal perturbation eigenmodes and covariance Wiener shrinkage weights."""
+        deltas = np.asarray(reference_deltas, dtype=np.float64)
+        if deltas.ndim != 2 or deltas.shape[0] < 2 or deltas.shape[1] < 1:
+            raise ValueError(f"reference_deltas must be 2D with >=2 rows, got shape {deltas.shape}")
+        if int(n_components) < 1:
+            raise ValueError("n_components must be >= 1")
+        if float(eta) < 0.0 or float(ridge_cov) < 0.0:
+            raise ValueError("eta and ridge_cov must be non-negative")
+
+        n_genes = int(deltas.shape[1])
+        centered = deltas - deltas.mean(axis=0, keepdims=True)
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        k = min(int(n_components), int(vt.shape[0]))
+        v_mat = vt[:k, :]
+
+        proj = centered @ v_mat.T
+        cov = np.atleast_2d(np.cov(proj.T)) + float(ridge_cov) * np.eye(k, dtype=np.float64)
+        evals, evecs = np.linalg.eigh(cov)
+        evals = np.maximum(evals, 0.0)
+        shrink = evals / np.maximum(evals + float(eta), 1e-12)
+        mode_filter = (evecs * shrink[None, :]) @ evecs.T
+        return cls(
+            components=v_mat.astype(np.float32),
+            mode_filter=mode_filter.astype(np.float32),
+            n_genes=n_genes,
+            n_components=k,
+            eta=float(eta),
+            ridge_cov=float(ridge_cov),
+        )
+
+    def denoise(self, wiener_residuals: np.ndarray, *, blend: float = 0.5) -> np.ndarray:
+        """Apply convex blend ``(1 - blend) * W + blend * W V^T F V`` to 1D or 2D residuals."""
+        b = float(blend)
+        if not (0.0 <= b <= 1.0):
+            raise ValueError(f"blend must lie in [0.0, 1.0], got {b}")
+        arr = np.asarray(wiener_residuals, dtype=np.float64)
+        was_1d = arr.ndim == 1
+        if was_1d:
+            arr = arr[None, :]
+        if arr.ndim != 2 or arr.shape[1] != self.n_genes:
+            raise ValueError(f"Expected residuals with width {self.n_genes}, got shape {arr.shape}")
+        if b == 0.0:
+            out = arr.astype(np.float32, copy=True)
+            return out[0] if was_1d else out
+
+        v64 = self.components.astype(np.float64)
+        f64 = self.mode_filter.astype(np.float64)
+        filtered = ((arr @ v64.T) @ f64) @ v64
+        out = ((1.0 - b) * arr + b * filtered).astype(np.float32)
+        return out[0] if was_1d else out
+
+
+@dataclass(frozen=True)
+class ContextPoly2ResidualCalibrator:
+    """Closed-form degree-2 polynomial kernel ridge calibrator ``(1 + gamma <x,y>)^2``."""
+
+    feature_mean: np.ndarray
+    feature_std: np.ndarray
+    train_features_norm: np.ndarray
+    dual_weights: np.ndarray
+    gamma: float
+    ridge_alpha: float
+    loo_mse: float
+
+    @staticmethod
+    def _kernel(X1: np.ndarray, X2: np.ndarray, gamma: float) -> np.ndarray:
+        return (1.0 + float(gamma) * (X1 @ X2.T)) ** 2
+
+    @classmethod
+    def fit_loo(
+        cls,
+        *,
+        features: np.ndarray,
+        residuals: np.ndarray,
+        gammas: Sequence[float] = (0.05, 0.2, 0.5, 1.0, 2.0, 5.0),
+        alphas: Sequence[float] = (0.01, 0.1, 1.0, 10.0, 100.0, 1000.0),
+    ) -> "ContextPoly2ResidualCalibrator":
+        """Fit dual weights with exact Rifkin-Lippert closed-form analytical LOO selection."""
+        X = np.asarray(features, dtype=np.float64)
+        R = np.asarray(residuals, dtype=np.float64)
+        if X.ndim != 2 or R.ndim != 2 or X.shape[0] != R.shape[0] or X.shape[0] < 3:
+            raise ValueError(f"Incompatible shapes for fit_loo: features={X.shape}, residuals={R.shape}")
+        mu = X.mean(axis=0)
+        sd = np.maximum(X.std(axis=0), 1e-6)
+        scale = np.sqrt(float(X.shape[1]))
+        Z = ((X - mu) / sd) / scale
+        n = Z.shape[0]
+        eye = np.eye(n, dtype=np.float64)
+
+        best_mse = float("inf")
+        best_state: Optional[Tuple[float, float, np.ndarray]] = None
+        gram = Z @ Z.T
+        for g in gammas:
+            K = (1.0 + float(g) * gram) ** 2
+            for a in alphas:
+                inv_k = np.linalg.inv(K + float(a) * eye)
+                dual = inv_k @ R
+                loo_err = dual / np.maximum(np.diag(inv_k)[:, None], 1e-12)
+                mse = float(np.mean(loo_err ** 2))
+                if mse < best_mse:
+                    best_mse = mse
+                    best_state = (float(g), float(a), dual)
+        assert best_state is not None
+        return cls(
+            feature_mean=mu,
+            feature_std=sd,
+            train_features_norm=Z,
+            dual_weights=best_state[2],
+            gamma=best_state[0],
+            ridge_alpha=best_state[1],
+            loo_mse=best_mse,
+        )
+
+    def predict_residual(self, features: np.ndarray) -> np.ndarray:
+        """Predict bilinear/quadratic residual correction for new perturbation+context vectors."""
+        X = np.asarray(features, dtype=np.float64)
+        was_1d = X.ndim == 1
+        if was_1d:
+            X = X[None, :]
+        if X.ndim != 2 or X.shape[1] != self.feature_mean.size:
+            raise ValueError(f"Expected feature width {self.feature_mean.size}, got {X.shape}")
+        Z = ((X - self.feature_mean) / self.feature_std) / np.sqrt(float(self.feature_mean.size))
+        K = self._kernel(Z, self.train_features_norm, self.gamma)
+        out = (K @ self.dual_weights).astype(np.float32)
+        return out[0] if was_1d else out
+
+    def predict_lfc(self, base_predictions: np.ndarray, features: np.ndarray) -> np.ndarray:
+        """Add predicted quadratic context residual onto a base prediction matrix or vector."""
+        return (np.asarray(base_predictions, dtype=np.float32) + self.predict_residual(features)).astype(np.float32)
+
+
+def delta_g_to_kd_um(delta_g_kcal: float, *, temp_k: float = 298.15) -> float:
+    """Convert binding free energy (kcal/mol, 1M standard state) to Kd in micromolar."""
+    if float(temp_k) <= 0.0:
+        raise ValueError("temp_k must be positive")
+    rt = R_KCAL_MOL_K * float(temp_k)
+    return float(1e6 * np.exp(float(delta_g_kcal) / rt))
+
+
+def hill_fractional_occupancy(
+    concentration_um: float,
+    kd_um: float,
+    *,
+    hill_n: float = 1.0,
+) -> float:
+    """Compute fractional target binding occupancy ``[L]^n / ([L]^n + Kd^n)``."""
+    conc = float(concentration_um)
+    kd = float(kd_um)
+    n_h = float(hill_n)
+    if conc < 0.0 or kd <= 0.0 or n_h <= 0.0:
+        raise ValueError("Require concentration_um >= 0, kd_um > 0, and hill_n > 0")
+    if conc == 0.0:
+        return 0.0
+    ratio = (conc / kd) ** n_h
+    return float(ratio / (1.0 + ratio))
+
+
+def scale_delta_by_affinity(
+    control_expression: np.ndarray,
+    saturated_delta: np.ndarray,
+    *,
+    concentration_um: float,
+    kd_um: float,
+    hill_n: float = 1.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Scale saturated perturbation LFC by thermodynamic target occupancy and clamp expression >= 0."""
+    ctrl = np.asarray(control_expression, dtype=np.float32)
+    delta = np.asarray(saturated_delta, dtype=np.float32)
+    if ctrl.shape != delta.shape:
+        raise ValueError(f"Shape mismatch between control {ctrl.shape} and delta {delta.shape}")
+    theta = hill_fractional_occupancy(concentration_um, kd_um, hill_n=hill_n)
+    pred_lfc = (theta * delta).astype(np.float32)
+    pred_expr = np.maximum(0.0, ctrl + pred_lfc).astype(np.float32)
+    return pred_lfc, pred_expr

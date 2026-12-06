@@ -20,10 +20,15 @@ from .assets import (
 )
 from .calibrate import (
     CalibratedResidualHybrid,
+    ContextPoly2ResidualCalibrator,
+    ManifoldWienerDenoiser,
     build_knockdown_prior_matrix,
+    delta_g_to_kd_um,
     evaluate_leave_one_out_hybrid,
+    hill_fractional_occupancy,
     paired_bootstrap_ci,
     safe_pearson,
+    scale_delta_by_affinity,
     score_lfc_predictions,
 )
 from .fsm import (
@@ -75,6 +80,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "CalibratedResidualHybrid",
+    "ContextPoly2ResidualCalibrator",
     "CellGemmaPlusEngine",
     "ClinicalPerturbation",
     "CombinatorialPerturbation",
@@ -88,6 +94,7 @@ __all__ = [
     "ExpressionDecoder",
     "GeneticPerturbation",
     "HAS_VERIFIER_STANDARD",
+    "ManifoldWienerDenoiser",
     "MaskCompilationError",
     "PREAMBLE",
     "PredictionBundle",
@@ -111,9 +118,11 @@ __all__ = [
     "compute_biophysical_kd_delta",
     "create_studio_server",
     "default_model_source",
+    "delta_g_to_kd_um",
     "evaluate_leave_one_out_hybrid",
     "export_observatory_html",
     "format_perturbation_block",
+    "hill_fractional_occupancy",
     "launch_studio",
     "load_control_sample",
     "load_decoder_assets",
@@ -134,5 +143,6 @@ __all__ = [
     "render_waterfall_svg",
     "resolve_model_dir",
     "safe_pearson",
+    "scale_delta_by_affinity",
     "score_lfc_predictions",
 ]
