@@ -13,7 +13,9 @@ trends, not standalone cellular pharmacokinetic or Perturb-seq toxicity predicti
 
 from __future__ import annotations
 
+import functools
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -22,6 +24,21 @@ import numpy as np
 from .types import SmallMoleculePerturbation
 
 HARTREE_TO_KCAL_MOL = 627.5094740631
+HARTREE_TO_EV = 27.211386245988
+
+_COVALENT_SMARTS_SPECS: Tuple[Tuple[str, str, str], ...] = (
+    ("michael_acceptor", "[CX3;H2,H1:1]=[CX3:2]-[$([CX3](=[OX1])),$([CX2]#[NX1]),$([SX4](=[OX1])(=[OX1])),$([NX3+](=O)[O-])]", "addition"),
+    ("alkyne_michael", "[CX2;H1,H0:1]#[CX2:2]-[$([CX3](=[OX1])),$([SX4](=[OX1])(=[OX1]))]", "alkyne_addition"),
+    ("haloacetamide_sn2", "[CX4;H2,H1:1]([Cl,Br,I:2])-[CX3](=[OX1])", "substitution"),
+    ("isatin_carbonyl", "[CX3:1](=[OX1:2])-[CX3](=[OX1])-[#7]", "addition_ox"),
+    ("snar_halide", "[c:1]([F,Cl,Br:2]):[n]", "substitution"),
+    ("nitrile", "[CX2:1]#[NX1:2]", "addition_n"),
+)
+
+_NONCOVALENT_SMARTS_SPECS: Tuple[Tuple[str, str], ...] = (
+    ("hbond_carbonyl", "[CX3:1]=[OX1]"),
+    ("hbond_heteroatom", "[#7,#8,#16;H2,H1,H0;!$([n+]):1]"),
+)
 
 
 def _require_chem_deps() -> Tuple[Any, ...]:
@@ -111,6 +128,22 @@ class ActiveSpaceHamiltonian:
     natural_occupations: Tuple[float, ...]
     active_space_entropy: float
     mulliken_charges: Tuple[float, ...]
+    homo_ha: float = 0.0
+    lumo_ha: float = 0.0
+    electrophilicity_omega_ha: float = 0.0
+    atom_lumo_weights: Tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReactiveSiteMatch:
+    """Identified covalent warhead or noncovalent pocket interaction site on a SMILES graph."""
+
+    canonical_smiles: str
+    mechanism: str
+    electrophile_atom_idx: int
+    leaving_atom_idx: Optional[int]
+    partner_atom_idx: Optional[int]
+    is_covalent: bool
 
 
 @dataclass(frozen=True)
@@ -168,6 +201,48 @@ class DrugPairInteractionResult:
     correlation_interaction_mps_kcal_mol: float
     mps_vs_fci_interaction_error_kcal_mol: float
     charge_transfer_a_to_b_e: float
+    note: str
+    cross_frontier_gap_ev: float = 0.0
+    donor_to_acceptor_ct_e: float = 0.0
+    entropy_shift: float = 0.0
+    site_aligned: bool = False
+
+
+@dataclass(frozen=True)
+class CovalentWarheadResult:
+    """Electrophilic warhead reactivity, thiolate encounter, and covalent C-S adduct MPS energies."""
+
+    warhead_smiles: str
+    mechanism: str
+    electrophile_atom_idx: int
+    basis: str
+    ncas: int
+    nelecas: Tuple[int, int]
+    chi: int
+    homo_ev: float
+    lumo_ev: float
+    homo_lumo_gap_ev: float
+    electrophilicity_omega_ev: float
+    electrophile_mulliken_charge_e: float
+    electrophile_lumo_weight: float
+    warhead_entropy: float
+    site_separation_angstrom: float
+    encounter_hf_kcal_mol: float
+    encounter_mps_kcal_mol: float
+    encounter_fci_kcal_mol: float
+    charge_transfer_thiolate_to_warhead_e: float
+    encounter_entropy_shift: float
+    adduct_smiles: Optional[str]
+    leaving_ion_smiles: Optional[str]
+    adduct_rxn_hf_kcal_mol: Optional[float]
+    adduct_rxn_mps_kcal_mol: Optional[float]
+    adduct_rxn_fci_kcal_mol: Optional[float]
+    carbanion_smiles: Optional[str]
+    carbanion_rxn_hf_kcal_mol: Optional[float]
+    carbanion_rxn_mps_kcal_mol: Optional[float]
+    carbanion_rxn_fci_kcal_mol: Optional[float]
+    max_fci_error_ha: float
+    wall_time_s: float
     note: str
 
 
@@ -373,9 +448,23 @@ def _compute_scf_and_cas_from_pyscf(
     entropy = float(-np.sum(p_occ * np.log(p_occ) + (1.0 - p_occ) * np.log(1.0 - p_occ)))
 
     mo_energies = np.asarray(mf.mo_energy[0] if isinstance(mf.mo_energy, tuple) else mf.mo_energy, dtype=np.float64)
+    mo_coeffs = np.asarray(mf.mo_coeff[0] if isinstance(mf.mo_coeff, tuple) else mf.mo_coeff, dtype=np.float64)
     homo_idx = max(0, na_tot - 1)
     lumo_idx = min(len(mo_energies) - 1, na_tot)
-    homo_lumo_gap = float(mo_energies[lumo_idx] - mo_energies[homo_idx]) if lumo_idx > homo_idx else 0.0
+    homo_ha = float(mo_energies[homo_idx])
+    lumo_ha = float(mo_energies[lumo_idx]) if lumo_idx > homo_idx else homo_ha
+    homo_lumo_gap = float(lumo_ha - homo_ha) if lumo_idx > homo_idx else 0.0
+    mu_ha = 0.5 * (homo_ha + lumo_ha)
+    eta_ha = max(1e-6, homo_lumo_gap)
+    omega_ha = float((mu_ha ** 2) / (2.0 * eta_ha)) if homo_lumo_gap > 0.0 else 0.0
+
+    c_lumo = mo_coeffs[:, lumo_idx]
+    s_ao = np.asarray(mf.get_ovlp(), dtype=np.float64)
+    w_ao = c_lumo * (s_ao @ c_lumo)
+    atom_lumo_weights = tuple(
+        float(np.sum(w_ao[int(p0) : int(p1)])) for _, _, p0, p1 in pmol.aoslice_by_atom()
+    )
+
     dipole_debye = float(np.linalg.norm(mf.dip_moment(unit="Debye", verbose=0)))
     _, mul_chg = mf.mulliken_pop(verbose=0)
     mulliken_tuple = tuple(float(q) for q in np.asarray(mul_chg, dtype=np.float64))
@@ -404,6 +493,10 @@ def _compute_scf_and_cas_from_pyscf(
         natural_occupations=tuple(float(v) for v in nat_occ),
         active_space_entropy=entropy,
         mulliken_charges=mulliken_tuple,
+        homo_ha=homo_ha,
+        lumo_ha=lumo_ha,
+        electrophilicity_omega_ha=omega_ha,
+        atom_lumo_weights=atom_lumo_weights,
     )
     return cas_obj, np.asarray(mul_chg, dtype=np.float64)
 
@@ -502,14 +595,70 @@ def _build_spin_conserving_ucc_pool(ncas: int, nelecas: Tuple[int, int]) -> List
     return cleaned
 
 
+def _rank_ucc_generators_by_hf_commutator(
+    h_op: Any,
+    gens: Sequence[Any],
+    n_qubits: int,
+    na: int,
+    nb: int,
+) -> List[Tuple[int, float]]:
+    """Compute exact HF commutator scores |<HF|i[H, G_k]|HF>| in sparse bitstring algebra."""
+    hf_bits = 0
+    for p in range(na):
+        hf_bits |= 1 << (2 * p)
+    for p in range(nb):
+        hf_bits |= 1 << (2 * p + 1)
+
+    bit_weights = 1 << np.arange(n_qubits, dtype=object)
+
+    def _op_to_masks(op: Any) -> Tuple[List[int], List[int], np.ndarray, np.ndarray]:
+        paulis = op.paulis
+        xs = np.asarray(paulis.x, dtype=bool)
+        zs = np.asarray(paulis.z, dtype=bool)
+        x_ints = [int(np.dot(row.astype(np.int64), bit_weights)) for row in xs]
+        z_ints = [int(np.dot(row.astype(np.int64), bit_weights)) for row in zs]
+        ny = np.sum(xs & zs, axis=1)
+        coeffs = np.asarray(op.coeffs, dtype=np.complex128)
+        return x_ints, z_ints, ny, coeffs
+
+    h_x, h_z, h_ny, h_c = _op_to_masks(h_op)
+    by_x: Dict[int, List[Tuple[int, int, complex]]] = {}
+    for x_i, z_i, ny_i, c_i in zip(h_x, h_z, h_ny, h_c):
+        by_x.setdefault(x_i, []).append((z_i, int(ny_i), complex(c_i)))
+
+    scored: List[Tuple[int, float]] = []
+    for k, gen in enumerate(gens):
+        gx, gz, gny, gc = _op_to_masks(gen)
+        ket: Dict[int, complex] = {}
+        for x_i, z_i, ny_i, c_i in zip(gx, gz, gny, gc):
+            out = hf_bits ^ x_i
+            parity = (hf_bits & z_i).bit_count() & 1
+            amp = complex(c_i) * ((1j) ** int(ny_i)) * (-1.0 if parity else 1.0)
+            ket[out] = ket.get(out, 0.0j) + amp
+
+        overlap = 0.0j
+        for s_bits, s_amp in ket.items():
+            if abs(s_amp) < 1e-15:
+                continue
+            for z_i, ny_i, c_i in by_x.get(s_bits ^ hf_bits, ()):
+                parity = (s_bits & z_i).bit_count() & 1
+                h_factor = complex(c_i) * ((1j) ** int(ny_i)) * (-1.0 if parity else 1.0)
+                overlap += h_factor * s_amp
+        scored.append((k, abs(float(2.0 * np.imag(overlap)))))
+    scored.sort(key=lambda item: -item[1])
+    return scored
+
+
 def solve_cas_via_aer_mps(
     geometry: PreparedGeometry,
     cas: ActiveSpaceHamiltonian,
     *,
     max_bond_dimension: int = 16,
     max_iter: int = 18,
-    lr: float = 0.10,
+    lr: float = 0.14,
     tol: float = 2e-5,
+    commutator_screen: bool = True,
+    max_active_params: int = 8,
 ) -> MpsChemistryResult:
     """Solve the frontier active-space qubit Hamiltonian using Qiskit Aer truncated MPS VQE."""
     (*_, QuantumCircuit, transpile, ParameterVector, PauliEvolutionGate, _, AerSimulator, _) = _require_chem_deps()
@@ -517,7 +666,13 @@ def solve_cas_via_aer_mps(
 
     nq = cas.n_qubits
     na, nb = cas.nelecas
-    gens = _build_spin_conserving_ucc_pool(cas.ncas, cas.nelecas)
+    all_gens = _build_spin_conserving_ucc_pool(cas.ncas, cas.nelecas)
+    if max_iter > 0 and commutator_screen and len(all_gens) > 0:
+        ranked = _rank_ucc_generators_by_hf_commutator(cas.qubit_hamiltonian, all_gens, nq, na, nb)
+        active_idx = [idx for idx, score in ranked if score > 1e-4][: max(1, int(max_active_params))]
+        gens = [all_gens[idx] for idx in active_idx] if active_idx else list(all_gens)
+    else:
+        gens = list(all_gens)
     pv = ParameterVector("theta", len(gens))
 
     qc = QuantumCircuit(nq)
@@ -618,6 +773,338 @@ def solve_cas_via_aer_mps(
     )
 
 
+def _unit_vec(vec: np.ndarray, fallback: Tuple[float, float, float] = (0.0, 0.0, 1.0)) -> np.ndarray:
+    norm = float(np.linalg.norm(vec))
+    if norm > 1e-12:
+        return vec / norm
+    fb = np.asarray(fallback, dtype=np.float64)
+    return fb / float(np.linalg.norm(fb))
+
+
+def _rotation_matrix_from_vectors(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
+    """Return 3x3 Rodrigues rotation matrix aligning unit vector src onto unit vector dst."""
+    a = _unit_vec(src)
+    b = _unit_vec(dst)
+    cross = np.cross(a, b)
+    c = float(np.dot(a, b))
+    s = float(np.linalg.norm(cross))
+    if s < 1e-10:
+        if c > 0.0:
+            return np.eye(3, dtype=np.float64)
+        ortho = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+        axis = _unit_vec(np.cross(a, ortho))
+        k = np.array([[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]])
+        return np.eye(3, dtype=np.float64) + 2.0 * (k @ k)
+    k = np.array([[0.0, -cross[2], cross[1]], [cross[2], 0.0, -cross[0]], [-cross[1], cross[0], 0.0]])
+    return np.eye(3, dtype=np.float64) + k + (k @ k) * ((1.0 - c) / (s ** 2))
+
+
+def identify_reactive_site(smiles: str, *, require_covalent: bool = False) -> ReactiveSiteMatch:
+    """Identify the primary electrophilic covalent warhead or noncovalent H-bond site."""
+    (Chem, *_) = _require_chem_deps()
+    raw = str(smiles or "").strip()
+    if not raw:
+        raise ValueError("SMILES string must be non-empty")
+    mol0 = Chem.MolFromSmiles(raw)
+    if mol0 is None:
+        raise ValueError(f"Invalid SMILES string: {smiles!r}")
+    if len(Chem.GetMolFrags(mol0)) != 1:
+        raise ValueError(f"Multi-fragment or salt SMILES {smiles!r} rejected")
+
+    canonical = Chem.MolToSmiles(mol0, isomericSmiles=True)
+    mol = Chem.MolFromSmiles(canonical)
+
+    for mech, smarts, _ in _COVALENT_SMARTS_SPECS:
+        pat = Chem.MolFromSmarts(smarts)
+        hits = mol.GetSubstructMatches(pat)
+        if not hits:
+            continue
+        hit = hits[0]
+        amap = {pat.GetAtomWithIdx(j).GetAtomMapNum(): hit[j] for j in range(pat.GetNumAtoms()) if pat.GetAtomWithIdx(j).GetAtomMapNum() > 0}
+        e_idx = int(amap[1])
+        leaving_idx = int(amap[2]) if mech in ("haloacetamide_sn2", "snar_halide") and 2 in amap else None
+        partner_idx = int(amap[2]) if leaving_idx is None and 2 in amap else None
+        return ReactiveSiteMatch(
+            canonical_smiles=canonical,
+            mechanism=mech,
+            electrophile_atom_idx=e_idx,
+            leaving_atom_idx=leaving_idx,
+            partner_atom_idx=partner_idx,
+            is_covalent=True,
+        )
+
+    if require_covalent:
+        raise ValueError(f"No recognized covalent electrophilic warhead found in {canonical!r}")
+
+    for mech, smarts in _NONCOVALENT_SMARTS_SPECS:
+        pat = Chem.MolFromSmarts(smarts)
+        hits = mol.GetSubstructMatches(pat)
+        if hits:
+            return ReactiveSiteMatch(
+                canonical_smiles=canonical,
+                mechanism=mech,
+                electrophile_atom_idx=int(hits[0][0]),
+                leaving_atom_idx=None,
+                partner_atom_idx=None,
+                is_covalent=False,
+            )
+
+    return ReactiveSiteMatch(
+        canonical_smiles=canonical,
+        mechanism="frontier_site",
+        electrophile_atom_idx=0,
+        leaving_atom_idx=None,
+        partner_atom_idx=None,
+        is_covalent=False,
+    )
+
+
+def _infer_probe_atom_idx(smiles: str) -> int:
+    """Pick the nucleophilic/H-bond donor atom index on partner B for site alignment."""
+    (Chem, *_) = _require_chem_deps()
+    mol0 = Chem.MolFromSmiles(str(smiles or "").strip())
+    if mol0 is None or len(Chem.GetMolFrags(mol0)) != 1:
+        raise ValueError(f"Invalid single-component SMILES {smiles!r}")
+    mol = Chem.MolFromSmiles(Chem.MolToSmiles(mol0, isomericSmiles=True))
+    for smarts in ("[SX2H1,SX1-;!$(S=*)]", "[NX3;H2,H1]", "[OX2H1]", "[#7,#8,#16]"):
+        hits = mol.GetSubstructMatches(Chem.MolFromSmarts(smarts))
+        if hits:
+            return int(hits[0][0])
+    return 0
+
+
+def _atom_counts_and_charge(Chem: Any, smiles_list: Sequence[str]) -> Tuple[Counter, int]:
+    counts: Counter = Counter()
+    charge = 0
+    for smi in smiles_list:
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            raise ValueError(f"Invalid SMILES in stoichiometry check: {smi!r}")
+        charge += int(Chem.GetFormalCharge(mol))
+        mol_h = Chem.AddHs(mol)
+        for atom in mol_h.GetAtoms():
+            counts[atom.GetSymbol()] += 1
+    return counts, charge
+
+
+def build_covalent_thiol_intermediates(
+    warhead_smiles: str,
+    *,
+    thiol_smiles: str = "CS",
+) -> Dict[str, Optional[str]]:
+    """Construct exact stoichiometric C-S covalent adduct and carbanion/anionic intermediates."""
+    (Chem, *_) = _require_chem_deps()
+    site = identify_reactive_site(warhead_smiles, require_covalent=True)
+    mol_w = Chem.MolFromSmiles(site.canonical_smiles)
+
+    t_mol0 = Chem.MolFromSmiles(str(thiol_smiles or "").strip())
+    if t_mol0 is None or len(Chem.GetMolFrags(t_mol0)) != 1:
+        raise ValueError(f"Invalid single-component thiol SMILES {thiol_smiles!r}")
+    t_can = Chem.MolToSmiles(t_mol0, isomericSmiles=True)
+    t_mol = Chem.MolFromSmiles(t_can)
+    s_matches = t_mol.GetSubstructMatches(Chem.MolFromSmarts("[#16;X2H1,X1-]"))
+    if not s_matches:
+        raise ValueError(f"Thiol SMILES {thiol_smiles!r} must contain a nucleophilic -SH or -S- sulfur")
+    s_local = int(s_matches[0][0])
+
+    # Derive canonical neutral thiol + deprotonated thiolate pair
+    rw_thiol = Chem.RWMol(t_mol)
+    rw_thiol.GetAtomWithIdx(s_local).SetFormalCharge(0)
+    Chem.SanitizeMol(rw_thiol)
+    thiol_neutral_smi = Chem.MolToSmiles(rw_thiol.GetMol(), isomericSmiles=True)
+
+    rw_thiolate = Chem.RWMol(t_mol)
+    rw_thiolate.GetAtomWithIdx(s_local).SetFormalCharge(-1)
+    Chem.SanitizeMol(rw_thiolate)
+    thiolate_smi = Chem.MolToSmiles(rw_thiolate.GetMol(), isomericSmiles=True)
+
+    # Re-resolve s_local after canonicalization of t_mol
+    t_mol_canon = Chem.MolFromSmiles(thiolate_smi)
+    s_local_canon = int(t_mol_canon.GetSubstructMatches(Chem.MolFromSmarts("[#16X1-]"))[0][0])
+
+    offset = mol_w.GetNumAtoms()
+    combined = Chem.CombineMols(mol_w, t_mol_canon)
+    e_idx = site.electrophile_atom_idx
+    s_global = offset + s_local_canon
+
+    def _finalize(rw: Any) -> str:
+        mol_out = rw.GetMol()
+        Chem.SanitizeMol(mol_out)
+        return str(Chem.MolToSmiles(mol_out, isomericSmiles=True))
+
+    mode = {m: kind for m, _, kind in _COVALENT_SMARTS_SPECS}[site.mechanism]
+    carbanion_smi: Optional[str] = None
+    leaving_ion_smi: Optional[str] = None
+
+    if mode == "substitution":
+        lg_idx = int(site.leaving_atom_idx)
+        lg_sym = combined.GetAtomWithIdx(lg_idx).GetSymbol()
+        leaving_ion_smi = f"[{lg_sym}-]"
+        rw = Chem.RWMol(combined)
+        rw.RemoveAtom(lg_idx)
+        e_adj = e_idx - (1 if lg_idx < e_idx else 0)
+        s_adj = s_global - (1 if lg_idx < s_global else 0)
+        rw.AddBond(e_adj, s_adj, Chem.BondType.SINGLE)
+        rw.GetAtomWithIdx(s_adj).SetFormalCharge(0)
+        adduct_smi = _finalize(rw)
+        lhs_counts, lhs_q = _atom_counts_and_charge(Chem, (site.canonical_smiles, thiolate_smi))
+        rhs_counts, rhs_q = _atom_counts_and_charge(Chem, (adduct_smi, leaving_ion_smi))
+        if lhs_counts != rhs_counts or lhs_q != rhs_q:
+            raise ValueError(f"Stoichiometry mismatch for substitution on {site.canonical_smiles!r}")
+    else:
+        p_idx = int(site.partner_atom_idx)
+        rw_base = Chem.RWMol(combined)
+        bond = rw_base.GetBondBetweenAtoms(e_idx, p_idx)
+        if bond is None:
+            raise ValueError(f"Expected reactive bond between atoms {e_idx} and {p_idx}")
+        new_order = Chem.BondType.DOUBLE if mode == "alkyne_addition" or bond.GetBondType() == Chem.BondType.TRIPLE else Chem.BondType.SINGLE
+        bond.SetBondType(new_order)
+        rw_base.AddBond(e_idx, s_global, Chem.BondType.SINGLE)
+        rw_base.GetAtomWithIdx(s_global).SetFormalCharge(0)
+
+        # Anionic intermediate (warhead + thiolate -> anionic intermediate)
+        rw_anion = Chem.RWMol(rw_base.GetMol())
+        rw_anion.GetAtomWithIdx(p_idx).SetFormalCharge(-1)
+        carbanion_smi = _finalize(rw_anion)
+        lhs_a, q_a_l = _atom_counts_and_charge(Chem, (site.canonical_smiles, thiolate_smi))
+        rhs_a, q_a_r = _atom_counts_and_charge(Chem, (carbanion_smi,))
+        if lhs_a != rhs_a or q_a_l != q_a_r:
+            raise ValueError(f"Stoichiometry mismatch for anionic intermediate on {site.canonical_smiles!r}")
+
+        # Neutral covalent adduct (warhead + neutral thiol -> adduct)
+        rw_neut = Chem.RWMol(rw_base.GetMol())
+        rw_neut.GetAtomWithIdx(p_idx).SetFormalCharge(0)
+        adduct_smi = _finalize(rw_neut)
+        lhs_n, q_n_l = _atom_counts_and_charge(Chem, (site.canonical_smiles, thiol_neutral_smi))
+        rhs_n, q_n_r = _atom_counts_and_charge(Chem, (adduct_smi,))
+        if lhs_n != rhs_n or q_n_l != q_n_r:
+            raise ValueError(f"Stoichiometry mismatch for neutral adduct on {site.canonical_smiles!r}")
+
+    return {
+        "mechanism": site.mechanism,
+        "warhead_smiles": site.canonical_smiles,
+        "thiol_neutral_smiles": thiol_neutral_smi,
+        "thiolate_smiles": thiolate_smi,
+        "carbanion_smiles": carbanion_smi,
+        "adduct_smiles": adduct_smi,
+        "leaving_ion_smiles": leaving_ion_smi,
+    }
+
+
+def _place_fragments_at_site(
+    coords_a: np.ndarray,
+    coords_b: np.ndarray,
+    target_atom_idx: int,
+    probe_atom_idx: int,
+    separation_angstrom: float,
+) -> Tuple[np.ndarray, np.ndarray, float, float]:
+    """Orient probe atom of fragment B toward outward attack vector of target atom on fragment A."""
+    if separation_angstrom <= 0.5:
+        raise ValueError(f"separation_angstrom must exceed 0.5 A, got {separation_angstrom}")
+    ca = coords_a - np.mean(coords_a, axis=0, keepdims=True)
+    r_t = ca[int(target_atom_idx)]
+    dists_a = np.linalg.norm(ca - r_t[None, :], axis=1)
+    nbrs_a = [j for j in range(len(ca)) if j != target_atom_idx and dists_a[j] < 1.95]
+
+    if len(nbrs_a) >= 2:
+        nbr_vecs = np.array([ca[j] - r_t for j in nbrs_a], dtype=np.float64)
+        outward = _unit_vec(-np.mean(nbr_vecs, axis=0))
+        normal = np.cross(nbr_vecs[0], nbr_vecs[1])
+        if float(np.linalg.norm(normal)) > 1e-6:
+            n_hat = _unit_vec(normal)
+            if float(np.dot(n_hat, r_t)) < 0.0:
+                n_hat = -n_hat
+            u_a = _unit_vec(0.20 * outward + 0.98 * n_hat)
+        else:
+            u_a = outward
+    elif len(nbrs_a) == 1:
+        u_a = _unit_vec(r_t - ca[nbrs_a[0]])
+    else:
+        u_a = _unit_vec(r_t if float(np.linalg.norm(r_t)) > 1e-6 else np.array([0.0, 0.0, 1.0]))
+
+    cb0 = coords_b - coords_b[int(probe_atom_idx)][None, :]
+    dists_b = np.linalg.norm(cb0, axis=1)
+    nbrs_b = [j for j in range(len(cb0)) if j != probe_atom_idx and dists_b[j] < 1.95]
+    if nbrs_b:
+        tail_b = _unit_vec(np.mean(cb0[nbrs_b], axis=0))
+    else:
+        _, _, vtb = np.linalg.svd(cb0, full_matrices=False)
+        tail_b = _unit_vec(vtb[-1])
+    rot = _rotation_matrix_from_vectors(tail_b, u_a)
+    cb_rot = cb0 @ rot.T
+
+    def _min_dist(shift: float) -> Tuple[float, float]:
+        cb_s = cb_rot + (r_t + shift * u_a)[None, :]
+        diffs = ca[:, None, :] - cb_s[None, :, :]
+        dmat = np.sqrt(np.sum(diffs ** 2, axis=-1))
+        return float(np.min(dmat)), float(dmat[int(target_atom_idx), int(probe_atom_idx)])
+
+    lo, hi = float(separation_angstrom), float(separation_angstrom + 40.0)
+    while _min_dist(hi)[0] < separation_angstrom:
+        hi *= 1.5
+    for _ in range(48):
+        mid = 0.5 * (lo + hi)
+        if _min_dist(mid)[0] < separation_angstrom:
+            lo = mid
+        else:
+            hi = mid
+    cb_final = cb_rot + (r_t + hi * u_a)[None, :]
+    actual_min, site_dist = _min_dist(hi)
+    return ca, cb_final, actual_min, site_dist
+
+
+def _evaluate_species_energies(
+    smiles: str,
+    *,
+    basis: str,
+    ncas: int,
+    nelecas: Tuple[int, int],
+    max_bond_dimension: int,
+    max_iter: int,
+    seed: int,
+) -> Tuple[float, float, float, float]:
+    """Compute (e_hf, e_mps, e_fci, fci_err) handling atomic halide ions cleanly."""
+    (*_, fci, gto, mcscf, scf, _, _, _, _, _, _, _) = _require_chem_deps()
+    geom = prepare_3d_geometry_from_smiles(smiles, seed=seed)
+    pmol = gto.M(atom=geom.to_pyscf_atom_spec(), charge=geom.charge, spin=geom.spin, basis=str(basis), verbose=0)
+    mf = scf.RHF(pmol) if geom.spin == 0 else scf.ROHF(pmol)
+    mf.conv_tol = 1e-10
+    mf.kernel()
+    if not mf.converged:
+        mf = mf.newton().run()
+
+    nao = int(pmol.nao_nr())
+    na_tot = (pmol.nelectron + geom.spin) // 2
+    nb_tot = (pmol.nelectron - geom.spin) // 2
+    if (nao - na_tot) < (ncas - nelecas[0]) or (nao - nb_tot) < (ncas - nelecas[1]) or na_tot < nelecas[0] or nb_tot < nelecas[1]:
+        e_hf = float(mf.e_tot)
+        return e_hf, e_hf, e_hf, 0.0
+
+    cas = extract_frontier_cas_hamiltonian(geom, basis=basis, ncas=ncas, nelecas=nelecas)
+    res = solve_cas_via_aer_mps(geom, cas, max_bond_dimension=max_bond_dimension, max_iter=max_iter)
+    return res.e_hf_ha, res.e_mps_ha, res.e_fci_ha, abs(res.fci_error_ha)
+
+
+@functools.lru_cache(maxsize=64)
+def _cached_reagent_energies(
+    canonical_smiles: str,
+    basis: str,
+    ncas: int,
+    nelecas: Tuple[int, int],
+    max_bond_dimension: int,
+    max_iter: int,
+) -> Tuple[float, float, float, float]:
+    return _evaluate_species_energies(
+        canonical_smiles,
+        basis=basis,
+        ncas=ncas,
+        nelecas=nelecas,
+        max_bond_dimension=max_bond_dimension,
+        max_iter=max_iter,
+        seed=43,
+    )
+
+
 def _place_fragments_at_separation(
     coords_a: np.ndarray,
     coords_b: np.ndarray,
@@ -651,6 +1138,156 @@ def _place_fragments_at_separation(
     return ca, cb_final, actual
 
 
+def evaluate_covalent_warhead_mps(
+    warhead_smiles: str,
+    *,
+    thiol_smiles: str = "CS",
+    separation_angstrom: float = 3.0,
+    basis: str = "sto-3g",
+    ncas: int = 4,
+    nelecas: Tuple[int, int] = (2, 2),
+    max_bond_dimension: int = 16,
+    max_iter: int = 12,
+    compute_adduct: bool = True,
+    seed: int = 42,
+) -> CovalentWarheadResult:
+    """Evaluate frontier reactivity, thiolate encounter, and covalent adduct energetics via Aer MPS."""
+    t0 = time.perf_counter()
+    site = identify_reactive_site(warhead_smiles, require_covalent=True)
+    rxn = build_covalent_thiol_intermediates(site.canonical_smiles, thiol_smiles=thiol_smiles)
+
+    geom_w = prepare_3d_geometry_from_smiles(site.canonical_smiles, seed=seed)
+    cas_w = extract_frontier_cas_hamiltonian(geom_w, basis=basis, ncas=ncas, nelecas=nelecas)
+    res_w = solve_cas_via_aer_mps(geom_w, cas_w, max_bond_dimension=max_bond_dimension, max_iter=max_iter)
+
+    thiolate_smi = str(rxn["thiolate_smiles"])
+    thiol_smi = str(rxn["thiol_neutral_smiles"])
+    geom_nuc = prepare_3d_geometry_from_smiles(thiolate_smi, seed=seed + 1)
+    probe_idx = _infer_probe_atom_idx(thiolate_smi)
+    e_nuc_hf, e_nuc_mps, e_nuc_fci, err_nuc = _cached_reagent_energies(
+        thiolate_smi, str(basis), int(ncas), nelecas, int(max_bond_dimension), int(max_iter)
+    )
+
+    ca, cb, actual_d, site_d = _place_fragments_at_site(
+        geom_w.coords_angstrom,
+        geom_nuc.coords_angstrom,
+        site.electrophile_atom_idx,
+        probe_idx,
+        separation_angstrom,
+    )
+    comp_coords = np.vstack([ca, cb])
+    comp_syms = geom_w.atom_symbols + geom_nuc.atom_symbols
+    comp_q = geom_w.charge + geom_nuc.charge
+    comp_s = abs(geom_w.spin - geom_nuc.spin)
+    atom_spec = "; ".join(
+        f"{sym} {float(xyz[0]):.8f} {float(xyz[1]):.8f} {float(xyz[2]):.8f}"
+        for sym, xyz in zip(comp_syms, comp_coords)
+    )
+    cas_enc, mul_enc = _compute_scf_and_cas_from_pyscf(
+        atom_spec, charge=comp_q, spin=comp_s, basis=basis, ncas=ncas, nelecas=nelecas
+    )
+    geom_enc = PreparedGeometry(
+        smiles=f"{geom_w.canonical_smiles}.{thiolate_smi}",
+        canonical_smiles=f"{geom_w.canonical_smiles}.{thiolate_smi}",
+        n_atoms=geom_w.n_atoms + geom_nuc.n_atoms,
+        n_heavy_atoms=geom_w.n_heavy_atoms + geom_nuc.n_heavy_atoms,
+        n_electrons=geom_w.n_electrons + geom_nuc.n_electrons,
+        charge=comp_q,
+        spin=comp_s,
+        multiplicity=comp_s + 1,
+        atom_symbols=comp_syms,
+        coords_angstrom=comp_coords,
+        molecular_weight_g_mol=geom_w.molecular_weight_g_mol + geom_nuc.molecular_weight_g_mol,
+        force_field=f"{geom_w.force_field}+{geom_nuc.force_field}",
+        rdkit_descriptors={},
+    )
+    res_enc = solve_cas_via_aer_mps(geom_enc, cas_enc, max_bond_dimension=max_bond_dimension, max_iter=max_iter)
+
+    enc_hf = (res_enc.e_hf_ha - res_w.e_hf_ha - e_nuc_hf) * HARTREE_TO_KCAL_MOL
+    enc_mps = (res_enc.e_mps_ha - res_w.e_mps_ha - e_nuc_mps) * HARTREE_TO_KCAL_MOL
+    enc_fci = (res_enc.e_fci_ha - res_w.e_fci_ha - e_nuc_fci) * HARTREE_TO_KCAL_MOL
+    q_nuc_on_complex = float(np.sum(mul_enc[geom_w.n_atoms :]))
+    ct_nuc_to_w = float(q_nuc_on_complex - geom_nuc.charge)
+    max_fci_err = max(abs(res_w.fci_error_ha), abs(res_enc.fci_error_ha), err_nuc)
+
+    adduct_smi = rxn["adduct_smiles"]
+    leaving_smi = rxn["leaving_ion_smiles"]
+    carbanion_smi = rxn["carbanion_smiles"]
+    add_hf = add_mps = add_fci = None
+    carb_hf = carb_mps = carb_fci = None
+
+    if compute_adduct and adduct_smi is not None:
+        e_add_hf, e_add_mps, e_add_fci, err_add = _evaluate_species_energies(
+            adduct_smi, basis=basis, ncas=ncas, nelecas=nelecas,
+            max_bond_dimension=max_bond_dimension, max_iter=max_iter, seed=seed + 2,
+        )
+        max_fci_err = max(max_fci_err, err_add)
+        if leaving_smi is not None:
+            e_lg_hf, e_lg_mps, e_lg_fci, err_lg = _cached_reagent_energies(
+                leaving_smi, str(basis), int(ncas), nelecas, int(max_bond_dimension), int(max_iter)
+            )
+            max_fci_err = max(max_fci_err, err_lg)
+            add_hf = float((e_add_hf + e_lg_hf - res_w.e_hf_ha - e_nuc_hf) * HARTREE_TO_KCAL_MOL)
+            add_mps = float((e_add_mps + e_lg_mps - res_w.e_mps_ha - e_nuc_mps) * HARTREE_TO_KCAL_MOL)
+            add_fci = float((e_add_fci + e_lg_fci - res_w.e_fci_ha - e_nuc_fci) * HARTREE_TO_KCAL_MOL)
+        else:
+            e_th_hf, e_th_mps, e_th_fci, err_th = _cached_reagent_energies(
+                thiol_smi, str(basis), int(ncas), nelecas, int(max_bond_dimension), int(max_iter)
+            )
+            max_fci_err = max(max_fci_err, err_th)
+            add_hf = float((e_add_hf - res_w.e_hf_ha - e_th_hf) * HARTREE_TO_KCAL_MOL)
+            add_mps = float((e_add_mps - res_w.e_mps_ha - e_th_mps) * HARTREE_TO_KCAL_MOL)
+            add_fci = float((e_add_fci - res_w.e_fci_ha - e_th_fci) * HARTREE_TO_KCAL_MOL)
+
+    if compute_adduct and carbanion_smi is not None:
+        e_cb_hf, e_cb_mps, e_cb_fci, err_cb = _evaluate_species_energies(
+            carbanion_smi, basis=basis, ncas=ncas, nelecas=nelecas,
+            max_bond_dimension=max_bond_dimension, max_iter=max_iter, seed=seed + 3,
+        )
+        max_fci_err = max(max_fci_err, err_cb)
+        carb_hf = float((e_cb_hf - res_w.e_hf_ha - e_nuc_hf) * HARTREE_TO_KCAL_MOL)
+        carb_mps = float((e_cb_mps - res_w.e_mps_ha - e_nuc_mps) * HARTREE_TO_KCAL_MOL)
+        carb_fci = float((e_cb_fci - res_w.e_fci_ha - e_nuc_fci) * HARTREE_TO_KCAL_MOL)
+
+    return CovalentWarheadResult(
+        warhead_smiles=site.canonical_smiles,
+        mechanism=site.mechanism,
+        electrophile_atom_idx=site.electrophile_atom_idx,
+        basis=str(basis),
+        ncas=int(ncas),
+        nelecas=nelecas,
+        chi=int(max_bond_dimension),
+        homo_ev=cas_w.homo_ha * HARTREE_TO_EV,
+        lumo_ev=cas_w.lumo_ha * HARTREE_TO_EV,
+        homo_lumo_gap_ev=cas_w.homo_lumo_gap_ha * HARTREE_TO_EV,
+        electrophilicity_omega_ev=cas_w.electrophilicity_omega_ha * HARTREE_TO_EV,
+        electrophile_mulliken_charge_e=float(cas_w.mulliken_charges[site.electrophile_atom_idx]),
+        electrophile_lumo_weight=float(cas_w.atom_lumo_weights[site.electrophile_atom_idx]),
+        warhead_entropy=cas_w.active_space_entropy,
+        site_separation_angstrom=site_d,
+        encounter_hf_kcal_mol=float(enc_hf),
+        encounter_mps_kcal_mol=float(enc_mps),
+        encounter_fci_kcal_mol=float(enc_fci),
+        charge_transfer_thiolate_to_warhead_e=ct_nuc_to_w,
+        encounter_entropy_shift=float(cas_enc.active_space_entropy - cas_w.active_space_entropy),
+        adduct_smiles=adduct_smi,
+        leaving_ion_smiles=leaving_smi,
+        adduct_rxn_hf_kcal_mol=add_hf,
+        adduct_rxn_mps_kcal_mol=add_mps,
+        adduct_rxn_fci_kcal_mol=add_fci,
+        carbanion_smiles=carbanion_smi,
+        carbanion_rxn_hf_kcal_mol=carb_hf,
+        carbanion_rxn_mps_kcal_mol=carb_mps,
+        carbanion_rxn_fci_kcal_mol=carb_fci,
+        max_fci_error_ha=float(max_fci_err),
+        wall_time_s=round(time.perf_counter() - t0, 3),
+        note=(
+            f"Gas-phase {basis} CAS({sum(nelecas)}e,{ncas}o) MPS(chi={max_bond_dimension}) site-aligned "
+            f"({site.mechanism}) covalent reactivity; excludes explicit solvent and pocket conformational strain."
+        ),
+    )
+
+
 def evaluate_drug_interaction_mps(
     smiles_a: str,
     smiles_b: str,
@@ -661,6 +1298,9 @@ def evaluate_drug_interaction_mps(
     nelecas: Tuple[int, int] = (2, 2),
     max_bond_dimension: int = 16,
     max_iter: int = 35,
+    site_aware: bool = False,
+    target_atom_idx: Optional[int] = None,
+    probe_atom_idx: Optional[int] = None,
     seed: int = 42,
 ) -> DrugPairInteractionResult:
     """Evaluate gas-phase HF/MPS/FCI interaction energy and charge transfer between two molecules."""
@@ -672,7 +1312,16 @@ def evaluate_drug_interaction_mps(
     res_a = solve_cas_via_aer_mps(geom_a, cas_a, max_bond_dimension=max_bond_dimension, max_iter=max_iter)
     res_b = solve_cas_via_aer_mps(geom_b, cas_b, max_bond_dimension=max_bond_dimension, max_iter=max_iter)
 
-    ca, cb, actual_d = _place_fragments_at_separation(geom_a.coords_angstrom, geom_b.coords_angstrom, separation_angstrom)
+    if site_aware or target_atom_idx is not None or probe_atom_idx is not None:
+        t_idx = int(target_atom_idx) if target_atom_idx is not None else identify_reactive_site(geom_a.canonical_smiles).electrophile_atom_idx
+        p_idx = int(probe_atom_idx) if probe_atom_idx is not None else _infer_probe_atom_idx(geom_b.canonical_smiles)
+        ca, cb, actual_d, _ = _place_fragments_at_site(
+            geom_a.coords_angstrom, geom_b.coords_angstrom, t_idx, p_idx, separation_angstrom
+        )
+        was_site_aligned = True
+    else:
+        ca, cb, actual_d = _place_fragments_at_separation(geom_a.coords_angstrom, geom_b.coords_angstrom, separation_angstrom)
+        was_site_aligned = False
     complex_coords = np.vstack([ca, cb])
     complex_symbols = geom_a.atom_symbols + geom_b.atom_symbols
     complex_charge = geom_a.charge + geom_b.charge
@@ -712,6 +1361,11 @@ def evaluate_drug_interaction_mps(
     int_fci = (res_ab.e_fci_ha - res_a.e_fci_ha - res_b.e_fci_ha) * HARTREE_TO_KCAL_MOL
     corr_int = int_mps - int_hf
     ct_a_to_b = float(np.sum(mul_ab[: geom_a.n_atoms])) - float(geom_a.charge)
+    cross_gap = min(
+        float(cas_a.lumo_ha - cas_b.homo_ha) * HARTREE_TO_EV,
+        float(cas_b.lumo_ha - cas_a.homo_ha) * HARTREE_TO_EV,
+    )
+    entropy_shift = float(cas_ab.active_space_entropy - 0.5 * (cas_a.active_space_entropy + cas_b.active_space_entropy))
 
     return DrugPairInteractionResult(
         smiles_a=geom_a.canonical_smiles,
@@ -737,10 +1391,14 @@ def evaluate_drug_interaction_mps(
         mps_vs_fci_interaction_error_kcal_mol=float(int_mps - int_fci),
         charge_transfer_a_to_b_e=float(ct_a_to_b),
         note=(
-            f"Gas-phase rigid-separation {basis} CAS({sum(nelecas)}e,{ncas}o) complex without "
-            "BSSE counterpoise correction, conformational docking, explicit solvent, or active-space "
-            "size-extension (monomer/dimer matching requires ncas_complex >= ncas_a + ncas_b)."
+            f"Gas-phase {'site-aligned' if was_site_aligned else 'rigid-separation'} {basis} "
+            f"CAS({sum(nelecas)}e,{ncas}o) complex without BSSE counterpoise correction, conformational "
+            "docking, explicit solvent, or active-space size-extension."
         ),
+        cross_frontier_gap_ev=float(cross_gap),
+        donor_to_acceptor_ct_e=abs(float(ct_a_to_b)),
+        entropy_shift=entropy_shift,
+        site_aligned=was_site_aligned,
     )
 
 

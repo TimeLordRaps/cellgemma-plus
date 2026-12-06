@@ -106,3 +106,94 @@ def test_featurize_small_molecule_mps_connects_to_cellgemma_types() -> None:
     assert feat["provenance"]["drug_name"] == "hydroxyurea"
     assert feat["provenance"]["basis"] == "sto-3g"
     assert feat["provenance"]["bond_dimension"] == 16
+
+
+def test_atom_lumo_weights_and_electrophilicity_conservation() -> None:
+    from cellgemma_plus.chem_mps import extract_frontier_cas_hamiltonian, prepare_3d_geometry_from_smiles
+
+    g_ewg = prepare_3d_geometry_from_smiles("C=CC#N", seed=42)
+    g_amide = prepare_3d_geometry_from_smiles("C=CC(=O)N", seed=42)
+    cas_ewg = extract_frontier_cas_hamiltonian(g_ewg, basis="sto-3g", ncas=4, nelecas=(2, 2))
+    cas_amide = extract_frontier_cas_hamiltonian(g_amide, basis="sto-3g", ncas=4, nelecas=(2, 2))
+
+    assert len(cas_ewg.atom_lumo_weights) == g_ewg.n_atoms
+    assert abs(sum(cas_ewg.atom_lumo_weights) - 1.0) < 1e-8
+    assert min(cas_ewg.atom_lumo_weights) >= -1e-4
+    assert cas_ewg.electrophilicity_omega_ha > cas_amide.electrophilicity_omega_ha
+
+
+def test_covalent_site_detection_and_stoichiometric_adduct_conservation() -> None:
+    from collections import Counter
+    from rdkit import Chem
+    from cellgemma_plus.chem_mps import build_covalent_thiol_intermediates, identify_reactive_site
+
+    with pytest.raises(ValueError):
+        identify_reactive_site("CCCCCC", require_covalent=True)
+
+    # 1. Michael acceptor + thiolate / thiol
+    m_site = identify_reactive_site("C=CC(=O)Nc1ccccc1", require_covalent=True)
+    assert m_site.mechanism == "michael_acceptor"
+    assert m_site.electrophile_atom_idx == 0
+
+    rxn_m = build_covalent_thiol_intermediates("C=CC(=O)NC", thiol_smiles="CS")
+    assert rxn_m["carbanion_smiles"] is not None
+    assert Chem.MolFromSmiles(rxn_m["adduct_smiles"]) is not None
+    # Verify exact heavy-atom conservation (adduct == warhead + thiol)
+    w_counts = Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(rxn_m["warhead_smiles"])).GetAtoms())
+    t_counts = Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(rxn_m["thiol_neutral_smiles"])).GetAtoms())
+    a_counts = Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(rxn_m["adduct_smiles"])).GetAtoms())
+    assert a_counts == w_counts + t_counts
+
+    # 2. Chloroacetamide SN2 displacement + leaving chloride conservation
+    s_site = identify_reactive_site("CNC(=O)CCl", require_covalent=True)
+    assert s_site.mechanism == "haloacetamide_sn2"
+    rxn_s = build_covalent_thiol_intermediates("CNC(=O)CCl", thiol_smiles="CS")
+    assert rxn_s["leaving_ion_smiles"] == "[Cl-]"
+    assert Chem.GetFormalCharge(Chem.MolFromSmiles(rxn_s["adduct_smiles"])) == 0
+    w2 = Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(rxn_s["warhead_smiles"])).GetAtoms())
+    t2 = Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(rxn_s["thiolate_smiles"])).GetAtoms())
+    p2 = Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(rxn_s["adduct_smiles"])).GetAtoms())
+    l2 = Counter(a.GetSymbol() for a in Chem.AddHs(Chem.MolFromSmiles(rxn_s["leaving_ion_smiles"])).GetAtoms())
+    assert p2 + l2 == w2 + t2
+
+
+def test_covalent_warhead_mps_interaction_and_site_alignment() -> None:
+    from cellgemma_plus.chem_mps import evaluate_covalent_warhead_mps
+
+    res = evaluate_covalent_warhead_mps(
+        "C=CC=O",
+        separation_angstrom=3.0,
+        basis="sto-3g",
+        ncas=4,
+        nelecas=(2, 2),
+        max_bond_dimension=16,
+        max_iter=10,
+        compute_adduct=True,
+    )
+    assert res.mechanism == "michael_acceptor"
+    assert abs(res.site_separation_angstrom - 3.0) < 0.02
+    assert abs(res.electrophile_lumo_weight) >= 0.0
+    assert res.charge_transfer_thiolate_to_warhead_e > 0.0
+    assert np.isfinite(res.adduct_rxn_mps_kcal_mol)
+    assert abs(res.max_fci_error_ha) < 2.0e-3
+
+
+def test_drug_pair_interaction_reports_cross_frontier_and_site_alignment() -> None:
+    from cellgemma_plus.chem_mps import evaluate_drug_interaction_mps
+
+    inter = evaluate_drug_interaction_mps(
+        "O=C1NC2=CC=CC=C2C1=O",
+        "CS",
+        separation_angstrom=3.0,
+        basis="sto-3g",
+        ncas=4,
+        nelecas=(2, 2),
+        max_bond_dimension=16,
+        max_iter=8,
+        site_aware=True,
+    )
+    assert inter.site_aligned is True
+    assert abs(inter.actual_min_distance_angstrom - 3.0) < 1e-2
+    assert np.isfinite(inter.cross_frontier_gap_ev)
+    assert np.isfinite(inter.entropy_shift)
+
