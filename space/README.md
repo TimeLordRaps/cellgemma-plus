@@ -1,5 +1,5 @@
 ---
-title: CellGemma Perturbation Studio
+title: CellGemma+ Perturbation Studio
 emoji: 🧬
 colorFrom: blue
 colorTo: green
@@ -9,12 +9,14 @@ python_version: '3.12'
 app_file: app.py
 pinned: false
 license: apache-2.0
-short_description: Single-cell drug & CRISPR predictions with CellGemma
+short_description: Single-cell drug & CRISPR predictions with CellGemma+
 ---
 
-# CellGemma · Single-Cell Perturbation Studio
+# CellGemma+ · Single-Cell Perturbation Studio
 
-Interactive visual studio demonstrating how **CellGemma** (`Gemma 4 E4B` + dataset-specific Stage 2 `ExpressionDecoder`) predicts single-cell transcriptional shifts in response to:
+[![Sponsor TimeLordRaps](https://img.shields.io/badge/Sponsor-TimeLordRaps-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/TimeLordRaps)
+
+Interactive visual studio demonstrating **CellGemma+** (`google/cellgemma-e4b` + `TimeLordRaps/cellgemma-plus` adapter + pseudobulk conditioning + $O(1)$ GPU FSM + biophysical CRISPRi prior, with a **CellGemma+ | Basic** toggle) for:
 
 - **Small-molecule compounds** on single **A549** lung carcinoma control cells (SMILES structure + concentration in µM)
 - **CRISPRi gene knockdowns** on single **K562** chronic myeloid leukemia control cells (target human gene + STRING functional interaction network)
