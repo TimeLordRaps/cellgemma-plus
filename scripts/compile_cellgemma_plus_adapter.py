@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
 import gc
 import json
 import math
+import os
 import pathlib
 import shutil
 import sys
@@ -19,17 +21,11 @@ from safetensors.torch import load_file, save_file
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.models.gemma4.modeling_gemma4 import apply_rotary_pos_emb
 
-MD = r"E:\models\cellgemma-e4b"
-PIE = pathlib.Path(r"E:\models\benchmarks\pie_replogle")
-CACHE_NPZ = pathlib.Path(r"E:\models\benchmarks\quantum_cell_eval\cellgemma_k562fold_cache.npz")
-BANK_NPZ = pathlib.Path(r"E:\models\benchmarks\quantum_cell_eval\cgp_bank_n900.npz")
-CALIB1_NPZ = pathlib.Path(r"E:\models\benchmarks\quantum_cell_eval\cgp_hw_calib.npz")
-SHDR_NPZ = pathlib.Path(r"E:\models\benchmarks\quantum_cell_eval\cgp_shdr_n900.npz")
-ADAPTER_DIR = pathlib.Path(r"E:\models\cellgemma_plus_adapters\cellgemma_plus_v1")
-RESULTS_JSON = pathlib.Path(r"E:\models\benchmarks\quantum_cell_eval\cgp_k562_results.json")
-PREDS_NPZ = pathlib.Path(r"E:\models\benchmarks\quantum_cell_eval\cgp_k562_preds.npz")
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
 
-sys.path.insert(0, r"E:\cellgemma-plus\src")
 from cellgemma_plus.assets import (
     PREAMBLE,
     build_prompt,
@@ -41,6 +37,40 @@ from cellgemma_plus.assets import (
 )
 from cellgemma_plus.calibrate import paired_bootstrap_ci, score_lfc_predictions
 from cellgemma_plus.types import GeneticPerturbation
+
+
+def parse_args() -> argparse.Namespace:
+    eval_root = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", r"E:\models\benchmarks\quantum_cell_eval"))
+    parser = argparse.ArgumentParser(
+        description="Compile CellGemma+ Pillar II zero-SGD dynamical GRN adapter into CellGemma-E4B linear weights."
+    )
+    parser.add_argument("--model-id", default=os.environ.get("CELLGEMMA_MODEL_ID", "google/cellgemma-e4b"))
+    parser.add_argument(
+        "--pie-dir",
+        type=pathlib.Path,
+        default=pathlib.Path(os.environ.get("CELLGEMMA_PIE_DIR", r"E:\models\benchmarks\pie_replogle")),
+    )
+    parser.add_argument("--cache-npz", type=pathlib.Path, default=eval_root / "cellgemma_k562fold_cache.npz")
+    parser.add_argument("--bank-npz", type=pathlib.Path, default=eval_root / "cgp_bank_n900.npz")
+    parser.add_argument("--calib-npz", type=pathlib.Path, default=eval_root / "cgp_hw_calib.npz")
+    parser.add_argument("--shdr-npz", type=pathlib.Path, default=eval_root / "cgp_shdr_n900.npz")
+    parser.add_argument(
+        "--adapter-dir",
+        type=pathlib.Path,
+        default=REPO_ROOT / "artifacts" / "cellgemma_plus_v1",
+    )
+    parser.add_argument(
+        "--results-json",
+        type=pathlib.Path,
+        default=REPO_ROOT / "artifacts" / "cgp_k562_results.json",
+    )
+    parser.add_argument(
+        "--preds-npz",
+        type=pathlib.Path,
+        default=REPO_ROOT / "artifacts" / "cgp_k562_preds.npz",
+    )
+    parser.add_argument("--device", default="cuda:0")
+    return parser.parse_args()
 
 
 class _Stop23(Exception):
@@ -99,14 +129,36 @@ def _cos(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def main() -> None:
+    args = parse_args()
+    MD = args.model_id
+    PIE = args.pie_dir
+    CACHE_NPZ = args.cache_npz
+    BANK_NPZ = args.bank_npz
+    CALIB1_NPZ = args.calib_npz
+    SHDR_NPZ = args.shdr_npz
+    ADAPTER_DIR = args.adapter_dir
+    RESULTS_JSON = args.results_json
+    PREDS_NPZ = args.preds_npz
+
+    missing = [p for p in (PIE / "preprocessed/meta.json", CACHE_NPZ, BANK_NPZ, CALIB1_NPZ, SHDR_NPZ) if not p.exists()]
+    if missing:
+        raise FileNotFoundError(
+            "Missing required precomputed PIE/CellGemma calibration artifacts: "
+            + ", ".join(str(p) for p in missing)
+            + ". Pass --pie-dir, --cache-npz, --bank-npz, --calib-npz, and --shdr-npz explicitly."
+        )
+
+    ADAPTER_DIR.mkdir(parents=True, exist_ok=True)
+    RESULTS_JSON.parent.mkdir(parents=True, exist_ok=True)
+    PREDS_NPZ.parent.mkdir(parents=True, exist_ok=True)
+
     t0 = time.perf_counter()
-    dev = torch.device("cuda:0")
+    dev = torch.device(args.device)
 
     # 0. Disk Headroom & Strict Zero-Leakage Guards
-    c_gb = shutil.disk_usage("C:/").free / 1024**3
-    e_gb = shutil.disk_usage("E:/").free / 1024**3
-    print(f"Disk headroom check: C:={c_gb:.2f} GB free, E:={e_gb:.2f} GB free", flush=True)
-    assert e_gb >= 8.0 and c_gb >= 1.0, f"Insufficient disk space: C={c_gb:.2f} GB, E={e_gb:.2f} GB"
+    free_gb = shutil.disk_usage(str(ADAPTER_DIR)).free / 1024**3
+    print(f"Disk headroom check ({ADAPTER_DIR}): {free_gb:.2f} GB free", flush=True)
+    assert free_gb >= 1.0, f"Insufficient disk space at {ADAPTER_DIR}: {free_gb:.2f} GB"
 
     cache = np.load(CACHE_NPZ, allow_pickle=False)
     bank = np.load(BANK_NPZ, allow_pickle=False)
@@ -1063,11 +1115,10 @@ def main() -> None:
     print(f"Saved compact factorized patch: {folder_mb:.2f} MB (target < 60 MB)", flush=True)
     assert folder_mb < 60.0, f"Patch size {folder_mb:.2f} MB exceeds 60 MB"
 
-    c_gb2 = shutil.disk_usage("C:/").free / 1024**3
-    e_gb2 = shutil.disk_usage("E:/").free / 1024**3
+    free_gb2 = shutil.disk_usage(str(ADAPTER_DIR)).free / 1024**3
     elapsed_s = time.perf_counter() - t0
     print(
-        f"Final disk check: C:={c_gb2:.2f} GB free, E:={e_gb2:.2f} GB free | "
+        f"Final disk check ({ADAPTER_DIR}): {free_gb2:.2f} GB free | "
         f"peak VRAM={torch.cuda.max_memory_reserved()/1024**3:.2f} GB | Total elapsed: {elapsed_s:.1f}s",
         flush=True,
     )
