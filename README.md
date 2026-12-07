@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="space/static/cellgemma_logo_dark.png" alt="CellGemma+" width="260" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="space/static/cellgemma_logo_dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="space/static/cellgemma_logo_light.png" />
+  <img src="space/static/cellgemma_logo_light.png" alt="CellGemma+" width="260" />
+</picture>
 
 <h3>Zero-SGD Inference-Time Invariants &amp; Weight-Programmed Dynamical Cell Simulation for <code>google/cellgemma-e4b</code></h3>
 
@@ -21,6 +25,21 @@
 
 ---
 
+## Bio-to-ML in 30 Seconds
+
+If you know PyTorch and LLMs but zero biology, here is the entire problem setup:
+
+| Biology Term | ML Equivalent |
+|---|---|
+| **Transcriptome (`x ∈ R^{20,000}`)** | A 20,000-dim continuous state vector measuring how active each gene is in a cell (`log1p(CP10k)` = length-normalized log counts, like TF-IDF). |
+| **CRISPRi Knockdown (`Perturb-seq`)** | Turning down one chosen coordinate ("gene") by ~80% and measuring the resulting 20,000-dim shift `Δ = x_after - x_before` across the cell's regulatory network. |
+| **Single-Cell Dropout vs. Pseudobulk** | Single-cell measurements drop 70–90% of coordinates to zero randomly (`r = 0.927`); averaging 100 control cells (**pseudobulk**) denoises the input (`r = 0.997`). |
+| **Cell Lines (`K562`, `HepG2`, `Jurkat`, `RPE1`)** | Different cell types (blood, liver, T-cell, retina) = **domain generalization** splits testing out-of-distribution transfer. |
+| **Small Molecules (`PIE_tahoe`)** | Chemical drug treatments (specified by SMILES string + dose) instead of turning down a single gene knob. |
+| **`Mean-Shift Baseline` & `DEG50`** | Predicting the dataset-wide average shift (ignores which gene was perturbed!) and Pearson correlation on the **top-50** true moving coordinates. |
+
+---
+
 ## Highlights
 
 Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nadig_essential`) and chemical (`PIE_tahoe`) perturbation screens reveals four inference-time failure modes (`cell_idx=0` dropout, unconstrained loops + NumPy rank-overwrite bugs, `BatchNorm1d` truncation skew, and `9/14` wrong-sign target predictions) that cause stock `CellGemma` to trail the zero-LLM `mean_shift_baseline`. **CellGemma+** fixes this with **zero gradient updates (`0 SGD`)**:
@@ -29,10 +48,10 @@ Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nad
   - **Pseudobulk Conditioning (`build_pseudobulk_control`):** Replaces `cell_idx=0` dropout (`r = 0.9273`) with 100-cell pseudobulk averages (`r = 0.9971`) and transfers cleanly to external control matrices (`HepG2`, `Jurkat`, `RPE1`, `CVCL_0023`).
   - **$O(1)$ GPU 5-State Grammar FSM (`ConstrainedStepProcessor`):** Eliminates duplicate genes, sign contradictions, out-of-panel tokens, and `2048`-token infinite loops at `-0.7%` net runtime overhead (`batch=4 × 512`).
   - **Empirical-Bayes Wiener SNR Shrinkage (`reconstruct_wiener_ensemble`):** Shrinks per-gene sampling variance across $K=4$ batched draws using `mu_i^2 / (mu_i^2 + tau * sigma_i^2 + eps)` with **zero fitted parameters**.
-  - **Biophysical CRISPRi Mass-Action Prior (`compute_biophysical_kd_delta`):** Enforces $\Delta_{\text{target}} = \mathrm{clip}(\log(1 + \alpha(e^{x_0} - 1)) - x_0,\; -x_0,\; 0)$ with $\alpha = 0.20$ for genetic knockdowns (`None` for small molecules/cytokines).
+  - **Biophysical CRISPRi Mass-Action Prior (`compute_biophysical_kd_delta`):** Enforces $\Delta_{\text{target}} = \mathrm{clip}(\log(1 + \alpha(e^{x_0} - 1)) - x_0, -x_0, 0)$ with $\alpha = 0.20$ for genetic knockdowns (`None` for small molecules/cytokines).
   - **Scale-Normalized 4-Parameter Ridge (`CalibratedResidualHybrid`):** Optional lightweight calibration fitting cleanly on `6–14` conditions and transferring zero-shot across cell lineages.
 - **Pillar II — Weight-Programmed Dynamical GRN (`TimeLordRaps/cellgemma-plus`, `21.02 MB`, `0 SGD`):**
-  - Compiles a 5-step contractive Neumann Gene Regulatory Network with spectral norm $\|A_{\text{GRN}}\|_2 = 0.45$ into dormant `kv=1` heads (`L35 H5/H6`) and dormant MLP channels (`Layers 36..41`) with `0` embedding edits and `0.999779` 32-prompt Pearson reload parity.
+  - Compiles a 5-step contractive Neumann Gene Regulatory Network with spectral norm $\lVert A_{\text{GRN}} \rVert_2 = 0.45$ into dormant `kv=1` heads (`L35 H5/H6`) and dormant MLP channels (`Layers 36..41`) with `0` embedding edits and `0.999779` 32-prompt Pearson reload parity.
 
 ---
 
@@ -40,11 +59,11 @@ Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nad
 
 ```mermaid
 flowchart LR
-    A["Control Pseudobulk + Perturbation"] --> B["CellGemma-E4B"]
-    B -->|"Pillar I: O(1) GPU FSM (K=4)"| C["Stage-1 +GENE/-GENE Sequences"]
-    C -->|"effective_len_floor=550"| D["ExpressionDecoder + Wiener SNR"]
-    D -->|"alpha=0.20 (CRISPRi) / None (Drugs)"| E["Calibrated LFC Prediction"]
-    B -.->|"Pillar II (0-gen): L23 KV=1 RAM -> L35 H5/H6 -> L36..40 Neumann GRN -> L41"| E
+    A["Pseudobulk + Perturbation"] --> B["CellGemma-E4B"]
+    B -->|"Pillar I: O(1) FSM (K=4)"| C["+GENE / -GENE"]
+    C -->|"len_floor=550"| D["Decoder + Wiener SNR"]
+    D -->|"alpha=0.20 / None"| E["Calibrated LFC"]
+    B -.->|"Pillar II (0-gen): L23 -> L35 -> L36..41 GRN"| E
 ```
 
 ---
