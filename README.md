@@ -3,7 +3,7 @@
 **O(1) grammar-constrained decoding, pseudobulk conditioning, Empirical-Bayes Wiener SNR shrinkage, biophysical CRISPRi priors, and weight-programmed dynamical GRN simulation for `google/cellgemma-e4b`.**
 
 * **Technical Paper (`CellGemma+`):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
-* **Private Adapter Repo (Hugging Face Hub):** `TimeLordRaps/cellgemma-plus-v1` (`21.02 MB` pure-Linear patch; `google/cellgemma-e4b` stays unmodified on disk)
+* **Private Adapter Repo (Hugging Face Hub):** `TimeLordRaps/cellgemma-plus` (`21.02 MB` pure-Linear patch; `google/cellgemma-e4b` stays unmodified on disk)
 
 > **Disclaimer:** `cellgemma-plus` is an independent open-source inference and calibration wrapper designed for Google DeepMind's Apache-2.0 [`google/cellgemma-e4b`](https://huggingface.co/google/cellgemma-e4b) model. It is not affiliated with, maintained by, or endorsed by Google DeepMind. This software is for computational research only and is not validated for clinical diagnosis or treatment selection.
 
@@ -185,9 +185,9 @@ biokd_svg = render_biophysical_curve_svg(data["k562_targets_biokd"], alpha=0.20,
 
 ---
 
-## In-Weights Dynamical GRN Adapter (`TimeLordRaps/cellgemma-plus-v1`)
+## In-Weights Dynamical GRN Adapter (`TimeLordRaps/cellgemma-plus`)
 
-**CellGemma+** compiles a zero-SGD, 5-step contractive Neumann Gene Regulatory Network (GRN) simulator directly into `google/cellgemma-e4b`'s linear layers (`Layers 23, 35, 36–41`) without touching `kv=0` contrastive retrieval heads or embedding tables, then factorizes the deltas into a **`21.02 MB`** pure-Linear patch (`TimeLordRaps/cellgemma-plus-v1`):
+**CellGemma+** compiles a zero-SGD, 5-step contractive Neumann Gene Regulatory Network (GRN) simulator directly into `google/cellgemma-e4b`'s linear layers (`Layers 23, 35, 36–41`) without touching `kv=0` contrastive retrieval heads or embedding tables, then factorizes the deltas into a **`21.02 MB`** pure-Linear patch (`TimeLordRaps/cellgemma-plus`):
 
 | Model (`0 SGD`, Full `K562 unseen_ctx_pert`, `N=430`, `6,642` genes) | Pearson Δ | Δ vs Frozen `[95% CI]` | DEG50 | DEG50 (Excl. Target) | RMSE |
 |---|---:|---|---:|---:|---:|
@@ -206,8 +206,8 @@ model = AutoModelForCausalLM.from_pretrained(
     low_cpu_mem_usage=True,
 ).to("cuda").eval()
 
-# Downloads & applies TimeLordRaps/cellgemma-plus-v1 (or pass a local directory path)
-apply_adapter_patch(model, "TimeLordRaps/cellgemma-plus-v1")
+# Downloads & applies TimeLordRaps/cellgemma-plus (or pass a local directory path)
+apply_adapter_patch(model, "TimeLordRaps/cellgemma-plus")
 ```
 
 See [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md) (Section 6.5) for the full mechanistic derivation, Gate 1 hardware telemetry, Gate 2 bootstrap CIs, and Gate 3 reload parity (`0.999779` across 32 K562 prompts).

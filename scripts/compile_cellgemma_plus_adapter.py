@@ -57,7 +57,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--adapter-dir",
         type=pathlib.Path,
-        default=REPO_ROOT / "artifacts" / "cellgemma_plus_v1",
+        default=REPO_ROOT / "artifacts" / "cellgemma_plus",
     )
     parser.add_argument(
         "--results-json",

@@ -636,7 +636,7 @@ class CellGemmaEngine:
                         token=self.hf_token,
                     )
                 self._model = model.eval()
-                raw_adapter = os.environ.get("CELLGEMMA_PLUS_ADAPTER", "TimeLordRaps/cellgemma-plus-v1").strip()
+                raw_adapter = os.environ.get("CELLGEMMA_PLUS_ADAPTER", "TimeLordRaps/cellgemma-plus").strip()
                 if raw_adapter.lower() not in ("", "none", "off", "false", "0"):
                     from cellgemma_plus import apply_adapter_patch, load_adapter_patch
 

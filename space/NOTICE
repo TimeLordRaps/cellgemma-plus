@@ -3,6 +3,6 @@ Space (`https://huggingface.co/spaces/google/cellgemma`), licensed under the
 Apache License, Version 2.0.
 
 Modifications in `cellgemma-plus`:
-- `engine.py`: Adds `CELLGEMMA_PLUS_ADAPTER` weight-patch support (`TimeLordRaps/cellgemma-plus-v1`),
+- `engine.py`: Adds `CELLGEMMA_PLUS_ADAPTER` weight-patch support (`TimeLordRaps/cellgemma-plus`),
   pseudobulk control conditioning, O(1) GPU FSM grammar masking, and biophysical
   CRISPRi target silencing, plus a `CellGemma+` / `Basic CellGemma` toggle in the UI.

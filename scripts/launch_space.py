@@ -14,8 +14,8 @@ def main() -> None:
     parser.add_argument("--model-id", default=os.environ.get("CELLGEMMA_MODEL_ID", "google/cellgemma-e4b"))
     parser.add_argument(
         "--adapter",
-        default=os.environ.get("CELLGEMMA_PLUS_ADAPTER", "TimeLordRaps/cellgemma-plus-v1"),
-        help="CellGemma+ weight-programmed adapter repo/path (default: TimeLordRaps/cellgemma-plus-v1).",
+        default=os.environ.get("CELLGEMMA_PLUS_ADAPTER", "TimeLordRaps/cellgemma-plus"),
+        help="CellGemma+ weight-programmed adapter repo/path (default: TimeLordRaps/cellgemma-plus).",
     )
     parser.add_argument(
         "--no-adapter",

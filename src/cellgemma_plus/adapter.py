@@ -9,7 +9,7 @@ from typing import Any, Mapping
 import torch
 from safetensors.torch import load_file
 
-DEFAULT_ADAPTER_REPO = "TimeLordRaps/cellgemma-plus-v1"
+DEFAULT_ADAPTER_REPO = "TimeLordRaps/cellgemma-plus"
 DEFAULT_ADAPTER_FILENAME = "cellgemma_plus_patch.safetensors"
 DEFAULT_ADAPTER_MANIFEST = "manifest.json"
 
