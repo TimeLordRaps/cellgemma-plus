@@ -247,6 +247,7 @@ def mount_studio_routes(app: FastAPI) -> None:
         ]
         return JSONResponse({
             "csrf_token": SESSION_CSRF_TOKEN,
+            "is_zerogpu": IS_ZEROGPU,
             "device": engine.device,
             "dtype": str(engine.dtype).replace("torch.", ""),
             "model_loaded": engine._model is not None,

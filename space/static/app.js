@@ -9,6 +9,7 @@
     csrfToken: "",
     device: "cpu",
     dtype: "float32",
+    isZeroGpu: false,
     presets: [],
     featuredGenes: [],
     baselineCells: {},
@@ -2764,7 +2765,8 @@
   function hasParentZeroGpuBridge() {
     try {
       return Boolean(
-        window.parent &&
+        appState.isZeroGpu &&
+          window.parent &&
           window.parent !== window &&
           typeof window.parent.__triggerCellGemmaZeroGPU === "function"
       );
@@ -3512,6 +3514,7 @@
       const data = await resp.json();
 
       appState.csrfToken = data.csrf_token || "";
+      appState.isZeroGpu = Boolean(data.is_zerogpu);
       appState.device = data.device || "cpu";
       appState.dtype = data.dtype || "float32";
       appState.presets = data.presets || [];
