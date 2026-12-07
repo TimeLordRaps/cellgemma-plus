@@ -28,11 +28,11 @@ Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nad
 - **Pillar I — Inference-Time Invariants (`0` Weight Edits, Primary Generative Engine):**
   - **Pseudobulk Conditioning (`build_pseudobulk_control`):** Replaces `cell_idx=0` dropout (`r = 0.9273`) with 100-cell pseudobulk averages (`r = 0.9971`) and transfers cleanly to external control matrices (`HepG2`, `Jurkat`, `RPE1`, `CVCL_0023`).
   - **$O(1)$ GPU 5-State Grammar FSM (`ConstrainedStepProcessor`):** Eliminates duplicate genes, sign contradictions, out-of-panel tokens, and `2048`-token infinite loops at `-0.7%` net runtime overhead (`batch=4 × 512`).
-  - **Empirical-Bayes Wiener SNR Shrinkage (`reconstruct_wiener_ensemble`):** Shrinks per-gene sampling variance across $K=4$ batched draws ($\mu_i^2 / (\mu_i^2 + \tau \sigma_i^2 + \epsilon)$) with **zero fitted parameters**.
-  - **Biophysical CRISPRi Mass-Action Prior (`compute_biophysical_kd_delta`):** Enforces $\Delta_{\text{target}} = \operatorname{clip}(\log(1 + \alpha(e^{x_0} - 1)) - x_0, -x_0, 0)$ ($\alpha = 0.20$) for genetic knockdowns (`None` for small molecules/cytokines).
+  - **Empirical-Bayes Wiener SNR Shrinkage (`reconstruct_wiener_ensemble`):** Shrinks per-gene sampling variance across $K=4$ batched draws using `mu_i^2 / (mu_i^2 + tau * sigma_i^2 + eps)` with **zero fitted parameters**.
+  - **Biophysical CRISPRi Mass-Action Prior (`compute_biophysical_kd_delta`):** Enforces $\Delta_{\text{target}} = \mathrm{clip}(\log(1 + \alpha(e^{x_0} - 1)) - x_0,\; -x_0,\; 0)$ with $\alpha = 0.20$ for genetic knockdowns (`None` for small molecules/cytokines).
   - **Scale-Normalized 4-Parameter Ridge (`CalibratedResidualHybrid`):** Optional lightweight calibration fitting cleanly on `6–14` conditions and transferring zero-shot across cell lineages.
 - **Pillar II — Weight-Programmed Dynamical GRN (`TimeLordRaps/cellgemma-plus`, `21.02 MB`, `0 SGD`):**
-  - Compiles a 5-step contractive Neumann Gene Regulatory Network ($\|A_{\text{GRN}}\|_2 = 0.45$) into dormant `kv=1` heads (`L35 H5/H6`) and dormant MLP channels (`Layers 36..41`) with `0` embedding edits and `0.999779` 32-prompt Pearson reload parity.
+  - Compiles a 5-step contractive Neumann Gene Regulatory Network with spectral norm $\|A_{\text{GRN}}\|_2 = 0.45$ into dormant `kv=1` heads (`L35 H5/H6`) and dormant MLP channels (`Layers 36..41`) with `0` embedding edits and `0.999779` 32-prompt Pearson reload parity.
 
 ---
 

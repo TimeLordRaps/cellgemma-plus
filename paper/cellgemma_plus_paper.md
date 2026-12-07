@@ -151,7 +151,7 @@ $$\text{DEG50 Pearson} = \text{Pearson}\,\Delta\bigl(\hat{y}_{S_{50}(y)},\; y_{S
 
 ### 3. Top-50 Sign Accuracy (`deg50_sign_acc`)
 
-$$\text{SignAcc}@50 = \frac{1}{50} \sum_{g \in S_{50}(y)} \mathbb{I}\!\left[\operatorname{sign}(\hat{y}_g) = \operatorname{sign}(y_g)\right]$$
+$$\text{SignAcc}@50 = \frac{1}{50} \sum_{g \in S_{50}(y)} \mathbb{I}\!\left[\mathrm{sign}(\hat{y}_g) = \mathrm{sign}(y_g)\right]$$
 
 * **ML intuition:** Pure binary classification accuracy on upregulated vs. downregulated direction among the $50$ true most-responsive genes (random baseline $= 0.50$). Notice it requires zero magnitude calibration—only getting `+` vs. `-` right.
 
@@ -258,7 +258,7 @@ Inspecting raw CRISPRi target expression across Cohort 1 (`8/8` genes: `AQR`, `T
 
 This follows directly from the `log1p` transformation of fractional transcriptional attenuation. If a cell's baseline linear CP10k mRNA count is $y_0 = e^{x_0} - 1$ and CRISPRi reduces steady-state mRNA by a remaining fraction $\alpha \in (0, 1)$, linear abundance becomes $y_1 = \alpha y_0$, giving the exact conserved `log1p` delta:
 
-$$\Delta_{\text{target}}(x_0; \alpha) = \operatorname{clip}\!\Bigl(\log\bigl(1 + \alpha\,(e^{x_0} - 1)\bigr) - x_0,\; -x_0,\; 0\Bigr)$$
+$$\Delta_{\text{target}}(x_0; \alpha) = \mathrm{clip}\!\Bigl(\log\bigl(1 + \alpha\,(e^{x_0} - 1)\bigr) - x_0,\; -x_0,\; 0\Bigr)$$
 
 With fixed heuristic **$\alpha = 0.20$** ($\sim 80\%$ knockdown):
 * At low basal expression (`AQR`, $x_0 = 0.3589$), $\Delta_{\text{target}} = -0.2761$ (true $-0.2655$), avoiding below-zero overshooting.
