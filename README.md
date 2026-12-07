@@ -4,6 +4,7 @@
 
 * **Technical Paper (`CellGemma+`):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
 * **Public Adapter Repo (Hugging Face Hub):** [`TimeLordRaps/cellgemma-plus`](https://huggingface.co/TimeLordRaps/cellgemma-plus) (`21.02 MB` pure-Linear patch; `google/cellgemma-e4b` stays unmodified on disk)
+* **Sponsor:** [![Sponsor TimeLordRaps](https://img.shields.io/badge/Sponsor-TimeLordRaps-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/TimeLordRaps)
 
 > **Disclaimer:** `cellgemma-plus` is an independent open-source inference and calibration wrapper designed for Google DeepMind's Apache-2.0 [`google/cellgemma-e4b`](https://huggingface.co/google/cellgemma-e4b) model. It is not affiliated with, maintained by, or endorsed by Google DeepMind. This software is for computational research only and is not validated for clinical diagnosis or treatment selection.
 

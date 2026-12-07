@@ -296,6 +296,17 @@ While Pillar I repairs inference without changing weights, single-pass `0gen` pr
 
 **Verification Gates:** Gate 1 verifies in-weights hardware telemetry (`H5/H6` purity, `ap0_Pearson`, `cos_ddz_vs_ap0`); Gate 2 evaluates zero-leakage `K562 unseen_ctx_pert` (`N=430`, `6,642` genes) with 4,000-resample paired bootstrap CIs; Gate 3 exports `bfloat16` low-rank `(A, B)` factors and channel slices (`21.02 MB < 60 MB`) and verifies pristine restore (`> 0.9995`) and 32-prompt disk-reload parity (`0.999779`).
 
+**Explainable Rationale for Every Programmed Weight Tensor & Subspace:**
+
+| Patched Tensor (`CellGemma-E4B`) | Parameterization | Why This Exact Subspace / Value Was Chosen |
+|---|---|---|
+| `embed_tokens` / Per-Layer Embeddings | **0 edits** (frozen) | Preserves all `282,240` atomic gene/control tokens and guarantees `21.02 MB` pure-Linear factorizability + pristine restore (`> 0.9995`). |
+| `layers[23].self_attn.k_proj[512:1024]` | `rank-1` `(l23_k_kv1_A, B)` | Layer 23 is the Shared KV RAM (`first_kv_shared_layer_idx=24`); slice `[512:1024]` isolates `kv=1`, leaving `kv=0` `[0:512]` untouched for native contrastive retrieval (`L29 H2`, `L35 H0..H3`). Rank-1 pointer targets $X_p$ while suppressing `78,543` non-perturbation rows (`G_neg`) and `T-1` drift (`1e7 * Xl^T Xl`). |
+| `layers[23].self_attn.v_proj[512:1024]` | `rank-64` `(l23_v_kv1_A, B)` | Writes $u_0(g) = (I - A_{\text{GRN}})\psi_{\text{eq}}(g)$ into `U_v1_null64` (bottom-64 singular subspace of `V1_pg_base`) with background cancellation, scaled to real `tok[66]` norms (`≈180.4`) rather than the `7.1×` `<bos>` sink (`1,278.6`) to prevent `bfloat16` saturation. |
+| `layers[35].self_attn.{q,o}_proj` (`H5`/`H6`) | Exact slice `[2560:3584]` | `L35 H5(kv1)` and `L35 H6(kv1)` are empirically dormant (`r = 0.99917–0.99918`). Routing here fetches $u_0$ (`H5_ptr_purity=0.8922`) and `Source:` (`H6_src_purity=0.9456–0.9457`) into `U_reg144` inside the bottom-256 hidden covariance nullspace and bottom-144 `lm_head` nullspace, preserving base logits (`ap0_Pearson=0.9105–0.9133`). |
+| `layers[36..40].mlp` (`S_l`, `64` ch/layer) | Exact `64`-channel slice | Uses dormant MLP channels (`gate = +10 * wc_l / cmean_l` for linear-positive activation without saturation), scaled by cumulative `layer_scalar` $\Pi_l$ (`99.6%` conservation) to run 5 contractive Neumann steps ($\|A_{\text{GRN}}\|_2 = 0.45$, $0.45^6 = 0.0083$). |
+| `layers[41].mlp` (`S_41[:128]` + `down_proj`) | Slice + `rank-192` `(l41_down_A, B)` | `S_41[:128]` multiplexes `' +'` / `' -'` (`±14 * w_sign`) into `B_gene` (`6,083` logits) alongside rank-64 `P_perp(M41_diff)` modulation (`A_m41[:, S_128] = 0` prevents cross-talk), with `(alpha_psi, alpha_m41)` tuned only on `24` non-K562 `val` prompts. |
+
 ---
 
 ## 6. Empirical Results
