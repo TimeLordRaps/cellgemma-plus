@@ -3,7 +3,7 @@
 **O(1) grammar-constrained decoding, pseudobulk conditioning, Empirical-Bayes Wiener SNR shrinkage, biophysical CRISPRi priors, and weight-programmed dynamical GRN simulation for `google/cellgemma-e4b`.**
 
 * **Technical Paper (`CellGemma+`):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
-* **Private Adapter Repo (Hugging Face Hub):** `TimeLordRaps/cellgemma-plus` (`21.02 MB` pure-Linear patch; `google/cellgemma-e4b` stays unmodified on disk)
+* **Public Adapter Repo (Hugging Face Hub):** [`TimeLordRaps/cellgemma-plus`](https://huggingface.co/TimeLordRaps/cellgemma-plus) (`21.02 MB` pure-Linear patch; `google/cellgemma-e4b` stays unmodified on disk)
 
 > **Disclaimer:** `cellgemma-plus` is an independent open-source inference and calibration wrapper designed for Google DeepMind's Apache-2.0 [`google/cellgemma-e4b`](https://huggingface.co/google/cellgemma-e4b) model. It is not affiliated with, maintained by, or endorsed by Google DeepMind. This software is for computational research only and is not validated for clinical diagnosis or treatment selection.
 
