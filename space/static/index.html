@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CellGemma · Single-Cell Perturbation Studio</title>
+  <title>CellGemma+ · Single-Cell Perturbation Studio</title>
   <meta
     name="description"
-    content="Interactive visual studio showing how CellGemma (Gemma 4 E4B) predicts single-cell gene expression shifts in response to a small-molecule drug or CRISPR gene knockdown."
+    content="CellGemma+ interactive visual studio: zero-SGD pseudobulk conditioning, O(1) GPU FSM grammar mask, biophysical CRISPRi prior, and weight-programmed GRN patch on Gemma 4 E4B."
   />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -21,7 +21,7 @@
     <!-- 1. Precision Single-Row Top Bar -->
     <header class="top-bar">
       <div class="brand-lockup">
-        <h1 class="sr-only">CellGemma Single-Cell Perturbation Studio</h1>
+        <h1 class="sr-only">CellGemma+ Single-Cell Perturbation Studio</h1>
         <img
           id="brand-logo-dark"
           class="brand-wordmark wordmark-for-dark"
@@ -38,7 +38,9 @@
           width="138"
           height="20"
         />
-        <span class="brand-variant-tag" title="Built on Gemma 4 (E4B)">E4B</span>
+        <span class="brand-plus-mark" aria-hidden="true">+</span>
+        <span class="brand-variant-tag is-plus" id="brand-variant-tag" title="Zero-SGD Invariants + GRN Patch on google/cellgemma-e4b">E4B+</span>
+        <a class="brand-repo-link" href="https://github.com/TimeLordRaps/cellgemma-plus" target="_blank" rel="noopener" title="GitHub Repository &amp; Paper">GitHub ↗</a>
       </div>
 
       <nav class="preset-strip" aria-label="Perturbation presets">

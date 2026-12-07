@@ -1682,20 +1682,21 @@
     // 4. `CellGemma` Wordmark at Top of Core
     drawOfficialWordmarkInCore(ctx, mx - 14, by + 25, 18.0);
 
-    // Subtle `E4B` Badge Beside Wordmark
+    // Subtle `E4B+` / `E4B` Badge Beside Wordmark
+    const isPlusMode = appState.engineMode === "plus";
     ctx.save();
-    ctx.fillStyle = "rgba(43, 116, 255, 0.20)";
-    ctx.strokeStyle = "rgba(96, 165, 250, 0.38)";
+    ctx.fillStyle = isPlusMode ? "rgba(16, 185, 129, 0.22)" : "rgba(43, 116, 255, 0.20)";
+    ctx.strokeStyle = isPlusMode ? "rgba(52, 211, 153, 0.45)" : "rgba(96, 165, 250, 0.38)";
     ctx.lineWidth = 1.0;
     ctx.beginPath();
-    ctx.roundRect(mx + 56, by + 17, 32, 18, 5);
+    ctx.roundRect(mx + 56, by + 17, isPlusMode ? 36 : 32, 18, 5);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = "#93c5fd";
+    ctx.fillStyle = isPlusMode ? "#6ee7b7" : "#93c5fd";
     ctx.font = "600 9.5px 'Google Sans Mono', monospace";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("E4B", mx + 72, by + 26.5);
+    ctx.fillText(isPlusMode ? "E4B+" : "E4B", mx + (isPlusMode ? 74 : 72), by + 26.5);
     ctx.restore();
 
     // 5. Recessed Optical Chamber:
@@ -2933,6 +2934,11 @@
     const modeBasicBtn = document.getElementById("mode-basic-btn");
     if (modePlusBtn) modePlusBtn.classList.toggle("active", appState.engineMode === "plus");
     if (modeBasicBtn) modeBasicBtn.classList.toggle("active", appState.engineMode === "basic");
+    const variantTag = document.getElementById("brand-variant-tag");
+    if (variantTag) {
+      variantTag.textContent = appState.engineMode === "plus" ? "E4B+" : "E4B";
+      variantTag.classList.toggle("is-plus", appState.engineMode === "plus");
+    }
 
     const promptBtn = document.getElementById("view-prompt-btn");
     if (promptBtn) {
@@ -2950,7 +2956,12 @@
     }
 
     if (appState.stageMode === "before") {
-      renderEmptyBottomOutcome("Awaiting Simulation — Click ▶ Run CellGemma", false);
+      renderEmptyBottomOutcome(
+        appState.engineMode === "plus"
+          ? "Awaiting Simulation — Click ▶ Run CellGemma+"
+          : "Awaiting Simulation — Click ▶ Run Basic CellGemma",
+        false,
+      );
     } else if (appState.stageMode === "running") {
       if (appState.currentResult) {
         renderBottomOutcome(appState.currentResult);
