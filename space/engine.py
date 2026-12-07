@@ -457,8 +457,17 @@ class CellGemmaEngine:
         torch.set_num_threads(cpu_threads)
         return "cpu", torch.float32
 
+    def _resolve_file(self, filename: str) -> str:
+        local_dir = Path(self.model_id)
+        if local_dir.is_dir():
+            cand = local_dir / filename
+            if not cand.is_file():
+                raise FileNotFoundError(f"Expected {filename!r} inside local model dir {local_dir}")
+            return str(cand)
+        return hf_hub_download(self.model_id, filename, token=self.hf_token)
+
     def _download_json(self, filename: str) -> Any:
-        path = hf_hub_download(self.model_id, filename, token=self.hf_token)
+        path = self._resolve_file(filename)
         with open(path, encoding="utf-8") as f:
             return json.load(f)
 
@@ -470,9 +479,7 @@ class CellGemmaEngine:
         for ds in ("tahoe", "k562"):
             cfg = self._download_json(f"decoders/{ds}/config.json")
             dec = ExpressionDecoder(cfg["input_dim"], cfg["hidden_dims"])
-            weights_path = hf_hub_download(
-                self.model_id, f"decoders/{ds}/model.safetensors", token=self.hf_token
-            )
+            weights_path = self._resolve_file(f"decoders/{ds}/model.safetensors")
             dec.load_state_dict(safetensors.torch.load_file(weights_path))
             dec.eval()
             raw_deltas = self._download_json(f"decoders/{ds}/mean_delta_global.json")
