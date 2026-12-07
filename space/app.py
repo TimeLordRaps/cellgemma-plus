@@ -19,6 +19,7 @@ except ImportError:
 
 import collections
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -376,6 +377,16 @@ def create_demo() -> gr.Blocks:
         fill_width=True,
         analytics_enabled=False,
     ) as demo:
+        _html_params = inspect.signature(gr.HTML.__init__).parameters
+        _html_kw = {
+            k: v
+            for k, v in {
+                "apply_default_css": False,
+                "container": False,
+                "padding": False,
+            }.items()
+            if k in _html_params
+        }
         gr.HTML(
             value=(
                 '<div id="cellgemma-studio-shell">'
@@ -383,9 +394,7 @@ def create_demo() -> gr.Blocks:
                 'title="CellGemma Single-Cell Perturbation Studio"></iframe>'
                 "</div>"
             ),
-            apply_default_css=False,
-            container=False,
-            padding=False,
+            **_html_kw,
         )
 
         # Hidden Gradio event bridge so ZeroGPU X-IP-Token quota headers negotiate natively
@@ -449,16 +458,22 @@ if __name__ == "__main__":
     bind_port = int(os.environ.get("PORT", os.environ.get("GRADIO_SERVER_PORT", "7860")))
 
     demo_blocks = create_demo()
-    fastapi_app, _, _ = demo_blocks.launch(
-        server_name=bind_host,
-        server_port=bind_port,
-        ssr_mode=False,
-        prevent_thread_lock=True,
-        footer_links=[],
-        show_error=True,
-        app_kwargs={"middleware": [Middleware(_StudioSecurityMiddleware)]},
-        css=SHELL_CSS,
-        js=SHELL_JS,
-    )
+    _launch_params = inspect.signature(demo_blocks.launch).parameters
+    _launch_kw = {
+        k: v
+        for k, v in {
+            "server_name": bind_host,
+            "server_port": bind_port,
+            "ssr_mode": False,
+            "prevent_thread_lock": True,
+            "footer_links": [],
+            "show_error": True,
+            "app_kwargs": {"middleware": [Middleware(_StudioSecurityMiddleware)]},
+            "css": SHELL_CSS,
+            "js": SHELL_JS,
+        }.items()
+        if k in _launch_params
+    }
+    fastapi_app, _, _ = demo_blocks.launch(**_launch_kw)
     mount_studio_routes(fastapi_app)
     demo_blocks.block_thread()
