@@ -26,12 +26,12 @@ from .calibrate import (
     safe_pearson,
     score_lfc_predictions,
 )
-from .cellputer import (
-    DEFAULT_CELLPUTER_REPO,
-    apply_cellputer_patch,
-    load_cellputer_manifest,
-    load_cellputer_patch,
-    revert_cellputer_patch,
+from .adapter import (
+    DEFAULT_ADAPTER_REPO,
+    apply_adapter_patch,
+    load_adapter_manifest,
+    load_adapter_patch,
+    revert_adapter_patch,
 )
 from .fsm import (
     CellGemmaPlusEngine,
@@ -83,7 +83,7 @@ __version__ = "0.1.0"
 __all__ = [
     "CalibratedResidualHybrid",
     "CellGemmaPlusEngine",
-    "DEFAULT_CELLPUTER_REPO",
+    "DEFAULT_ADAPTER_REPO",
     "ClinicalPerturbation",
     "CombinatorialPerturbation",
     "CompiledResidualMaskSet",
@@ -109,7 +109,7 @@ __all__ = [
     "WienerEnsembleResult",
     "__version__",
     "aggregate_ensemble",
-    "apply_cellputer_patch",
+    "apply_adapter_patch",
     "apply_packed_token_mask_inplace",
     "build_knockdown_prior_matrix",
     "build_prompt",
@@ -124,8 +124,8 @@ __all__ = [
     "export_observatory_html",
     "format_perturbation_block",
     "launch_studio",
-    "load_cellputer_manifest",
-    "load_cellputer_patch",
+    "load_adapter_manifest",
+    "load_adapter_patch",
     "load_control_sample",
     "load_decoder_assets",
     "load_kg_sentences",
@@ -144,7 +144,7 @@ __all__ = [
     "render_volcano_wiener_svg",
     "render_waterfall_svg",
     "resolve_model_dir",
-    "revert_cellputer_patch",
+    "revert_adapter_patch",
     "safe_pearson",
     "score_lfc_predictions",
 ]

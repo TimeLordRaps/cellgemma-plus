@@ -93,6 +93,7 @@ class PredictRequest(BaseModel):
     gene: str = Field(default="", max_length=20)
     max_new_tokens: int = Field(default=180, ge=32, le=1024)
     temperature: float = Field(default=0.0, ge=0.0, le=1.5)
+    engine_mode: Literal["plus", "basic"] = "plus"
 
 
 @spaces.GPU(duration=60)
@@ -117,6 +118,7 @@ def predict_zero_gpu(req_json: str) -> Iterator[str]:
             gene=req.gene,
             max_new_tokens=req.max_new_tokens,
             temperature=req.temperature,
+            engine_mode=req.engine_mode,
         ):
             seq += 1
             payload = dict(event)
@@ -293,6 +295,7 @@ def mount_studio_routes(app: FastAPI) -> None:
                 smiles=req.smiles,
                 concentration_um=req.concentration_um,
                 gene=req.gene,
+                engine_mode=req.engine_mode,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

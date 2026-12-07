@@ -1,4 +1,4 @@
-"""Unit tests for Cellputer pure-Linear patch loading, HF Hub delegation, and round-trip apply/revert."""
+"""Unit tests for CellGemma+ pure-Linear patch loading, HF Hub delegation, and round-trip apply/revert."""
 
 from __future__ import annotations
 
@@ -12,11 +12,11 @@ import torch.nn as nn
 from safetensors.torch import save_file
 
 from cellgemma_plus import (
-    DEFAULT_CELLPUTER_REPO,
-    apply_cellputer_patch,
-    load_cellputer_manifest,
-    load_cellputer_patch,
-    revert_cellputer_patch,
+    DEFAULT_ADAPTER_REPO,
+    apply_adapter_patch,
+    load_adapter_manifest,
+    load_adapter_patch,
+    revert_adapter_patch,
 )
 
 
@@ -80,10 +80,10 @@ def _make_synthetic_patch(hidden: int = 32, inter: int = 64, head_dim: int = 8) 
     return tensors
 
 
-def test_apply_and_revert_cellputer_patch_local_dir(tmp_path) -> None:
+def test_apply_and_revert_adapter_patch_local_dir(tmp_path) -> None:
     patch = _make_synthetic_patch()
-    save_file(patch, str(tmp_path / "cellputer_patch.safetensors"))
-    (tmp_path / "manifest.json").write_text(json.dumps({"winner": "Cellputer-ROM+"}), encoding="utf-8")
+    save_file(patch, str(tmp_path / "cellgemma_plus_patch.safetensors"))
+    (tmp_path / "manifest.json").write_text(json.dumps({"winner": "CellGemma+-ROM+"}), encoding="utf-8")
 
     model = _MockCellGemma().to(torch.bfloat16)
     orig_l0_k = model.model.layers[0].self_attn.k_proj.weight.detach().clone()
@@ -91,12 +91,11 @@ def test_apply_and_revert_cellputer_patch_local_dir(tmp_path) -> None:
     orig_l23_k1 = model.model.layers[23].self_attn.k_proj.weight.detach()[8:16].clone()
     orig_l41_down = model.model.layers[41].mlp.down_proj.weight.detach().clone()
 
-    info = apply_cellputer_patch(model, tmp_path)
+    info = apply_adapter_patch(model, tmp_path)
     assert info["action"] == "applied"
     assert info["layers_patched"] == [23, 35, 36, 37, 38, 39, 40, 41]
-    assert load_cellputer_manifest(tmp_path)["winner"] == "Cellputer-ROM+"
+    assert load_adapter_manifest(tmp_path)["winner"] == "CellGemma+-ROM+"
 
-    # Untouched layers & kv=0 must remain bit-identical
     assert torch.equal(model.model.layers[0].self_attn.k_proj.weight, orig_l0_k)
     assert torch.equal(model.model.layers[23].self_attn.k_proj.weight[:8], orig_l23_k0)
 
@@ -106,15 +105,15 @@ def test_apply_and_revert_cellputer_patch_local_dir(tmp_path) -> None:
     expected_d41 = orig_l41_down + (patch["l41_down_B"] @ patch["l41_down_A"])
     assert torch.allclose(model.model.layers[41].mlp.down_proj.weight, expected_d41, atol=1e-4)
 
-    rev = revert_cellputer_patch(model, tmp_path)
+    rev = revert_adapter_patch(model, tmp_path)
     assert rev["action"] == "reverted"
     assert torch.allclose(model.model.layers[23].self_attn.k_proj.weight[8:16], orig_l23_k1, atol=1e-3)
     assert torch.allclose(model.model.layers[41].mlp.down_proj.weight, orig_l41_down, atol=1e-3)
 
 
-def test_load_cellputer_patch_uses_private_hf_repo_by_default(tmp_path, monkeypatch) -> None:
+def test_load_adapter_patch_uses_private_hf_repo_by_default(tmp_path, monkeypatch) -> None:
     patch = _make_synthetic_patch()
-    patch_file = tmp_path / "cellputer_patch.safetensors"
+    patch_file = tmp_path / "cellgemma_plus_patch.safetensors"
     save_file(patch, str(patch_file))
 
     calls: list[dict] = []
@@ -126,16 +125,16 @@ def test_load_cellputer_patch_uses_private_hf_repo_by_default(tmp_path, monkeypa
     fake_hub = types.SimpleNamespace(hf_hub_download=_fake_hf_hub_download)
     monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
 
-    loaded = load_cellputer_patch(token="hf_test_token")
+    loaded = load_adapter_patch(token="hf_test_token")
     assert set(loaded.keys()) == set(patch.keys())
     assert len(calls) == 1
-    assert calls[0]["repo_id"] == DEFAULT_CELLPUTER_REPO
-    assert calls[0]["filename"] == "cellputer_patch.safetensors"
+    assert calls[0]["repo_id"] == DEFAULT_ADAPTER_REPO
+    assert calls[0]["filename"] == "cellgemma_plus_patch.safetensors"
     assert calls[0]["token"] == "hf_test_token"
 
 
-def test_apply_cellputer_patch_rejects_shape_mismatch() -> None:
+def test_apply_adapter_patch_rejects_shape_mismatch() -> None:
     model = _MockCellGemma().to(torch.bfloat16)
-    bad_patch = _make_synthetic_patch(hidden=16)  # wrong hidden size
+    bad_patch = _make_synthetic_patch(hidden=16)
     with pytest.raises(ValueError, match="Shape mismatch"):
-        apply_cellputer_patch(model, bad_patch)
+        apply_adapter_patch(model, bad_patch)

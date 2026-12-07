@@ -3,6 +3,6 @@ Space (`https://huggingface.co/spaces/google/cellgemma`), licensed under the
 Apache License, Version 2.0.
 
 Modifications in `cellgemma-plus`:
-- `engine.py`: Optional `CELLPUTER_ADAPTER` environment hook to apply a
-  pure-Linear Cellputer weight-programmed patch (`TimeLordRaps/cellputer-v1` or
-  local path) in memory after loading `google/cellgemma-e4b`.
+- `engine.py`: Adds `CELLGEMMA_PLUS_ADAPTER` weight-patch support (`TimeLordRaps/cellgemma-plus-v1`),
+  pseudobulk control conditioning, O(1) GPU FSM grammar masking, and biophysical
+  CRISPRi target silencing, plus a `CellGemma+` / `Basic CellGemma` toggle in the UI.

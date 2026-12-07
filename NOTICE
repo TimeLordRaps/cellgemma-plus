@@ -11,7 +11,7 @@ Upstream model & benchmark attributions:
   user-supplied or Hugging Face google/cellgemma-e4b checkpoints.
 - google/cellgemma Space (Apache-2.0): The `space/` directory bundles Google
   DeepMind's CellGemma Perturbation Studio Gradio Space for local execution,
-  with an optional `CELLPUTER_ADAPTER` hook in `space/engine.py`.
+  with `CellGemma+` (`CELLGEMMA_PLUS_ADAPTER`, pseudobulk, FSM, BioKD) support.
 - arcinstitute/PIE_replogle_nadig_essential and arcinstitute/PIE_splits:
   External public Perturb-seq benchmark datasets supported by the reproduction
   script (downloaded separately by the user).

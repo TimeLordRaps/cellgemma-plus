@@ -13,16 +13,20 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the bundled CellGemma Gradio Space locally.")
     parser.add_argument("--model-id", default=os.environ.get("CELLGEMMA_MODEL_ID", "google/cellgemma-e4b"))
     parser.add_argument(
-        "--cellputer",
-        default=os.environ.get("CELLPUTER_ADAPTER", ""),
-        help="Optional Cellputer adapter repo/path (e.g. TimeLordRaps/cellputer-v1).",
+        "--adapter",
+        default=os.environ.get("CELLGEMMA_PLUS_ADAPTER", "TimeLordRaps/cellgemma-plus-v1"),
+        help="CellGemma+ weight-programmed adapter repo/path (default: TimeLordRaps/cellgemma-plus-v1).",
+    )
+    parser.add_argument(
+        "--no-adapter",
+        action="store_true",
+        help="Disable loading the CellGemma+ weight-programmed adapter.",
     )
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "7860")))
     args = parser.parse_args()
 
     os.environ["CELLGEMMA_MODEL_ID"] = args.model_id
-    if args.cellputer:
-        os.environ["CELLPUTER_ADAPTER"] = args.cellputer
+    os.environ["CELLGEMMA_PLUS_ADAPTER"] = "none" if args.no_adapter else args.adapter
     os.environ["PORT"] = str(args.port)
 
     space_dir = Path(__file__).resolve().parent.parent / "space"

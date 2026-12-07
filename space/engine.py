@@ -438,6 +438,10 @@ class CellGemmaEngine:
         self.decoders: dict[str, tuple[ExpressionDecoder, dict[str, float]]] = {}
         self.genes_by_ds: dict[str, list[str]] = {}
         self.gene_to_idx_by_ds: dict[str, dict[str, int]] = {}
+        self._pseudobulk_by_ds: dict[str, np.ndarray] = {}
+        self._fsm_masks_by_ds: dict[str, Any] = {}
+        self._adapter_patch: dict[str, torch.Tensor] | None = None
+        self._adapter_active: bool = False
 
         self._load_lightweight_assets()
 
@@ -631,16 +635,46 @@ class CellGemmaEngine:
                         token=self.hf_token,
                     )
                 self._model = model.eval()
-                cellputer_adapter = os.environ.get("CELLPUTER_ADAPTER", "").strip()
-                if cellputer_adapter:
-                    from cellgemma_plus import apply_cellputer_patch
+                raw_adapter = os.environ.get("CELLGEMMA_PLUS_ADAPTER", "TimeLordRaps/cellgemma-plus-v1").strip()
+                if raw_adapter.lower() not in ("", "none", "off", "false", "0"):
+                    from cellgemma_plus import apply_adapter_patch, load_adapter_patch
 
-                    apply_cellputer_patch(self._model, cellputer_adapter, token=self.hf_token)
+                    self._adapter_patch = load_adapter_patch(raw_adapter, token=self.hf_token)
+                    apply_adapter_patch(self._model, self._adapter_patch)
+                    self._adapter_active = True
                 self.model_load_state = "ready"
             except Exception as exc:
                 self.model_load_state = "error"
                 self.model_load_error = str(exc)
                 raise
+
+    def _set_engine_mode_locked(self, engine_mode: str) -> None:
+        """Toggles the CellGemma+ weight patch in memory without reloading the base model."""
+        if self._model is None or self._adapter_patch is None:
+            return
+        want_plus = engine_mode != "basic"
+        if want_plus and not self._adapter_active:
+            from cellgemma_plus import apply_adapter_patch
+
+            apply_adapter_patch(self._model, self._adapter_patch)
+            self._adapter_active = True
+        elif not want_plus and self._adapter_active:
+            from cellgemma_plus import revert_adapter_patch
+
+            revert_adapter_patch(self._model, self._adapter_patch)
+            self._adapter_active = False
+
+    def _get_fsm_masks(self, dataset: str) -> Any:
+        if dataset not in self._fsm_masks_by_ds:
+            assert self._tokenizer is not None
+            from cellgemma_plus.fsm import compile_residual_mask_set
+
+            self._fsm_masks_by_ds[dataset] = compile_residual_mask_set(
+                self._tokenizer,
+                self.genes_by_ds[dataset],
+                device=self.device,
+            )
+        return self._fsm_masks_by_ds[dataset]
 
     def prepare_cell_and_prompt(
         self,
@@ -651,6 +685,7 @@ class CellGemmaEngine:
         smiles: str = "",
         concentration_um: float = 0.5,
         gene: str = "",
+        engine_mode: str = "plus",
     ) -> tuple[np.ndarray, np.ndarray, str, dict[str, Any]]:
         """Builds Stage 1 prompt and returns (ctrl_expr, baseline, prompt, input_viz)."""
         if dataset not in ("tahoe", "k562"):
@@ -661,7 +696,14 @@ class CellGemmaEngine:
 
         genes = self.genes_by_ds[dataset]
         _, mean_deltas = self.decoders[dataset]
-        ctrl_expr = np.array(cells[cell_idx]["expression"], dtype=np.float32)
+        if engine_mode != "basic":
+            if dataset not in self._pseudobulk_by_ds:
+                self._pseudobulk_by_ds[dataset] = np.mean(
+                    [c["expression"] for c in cells], axis=0, dtype=np.float32
+                )
+            ctrl_expr = self._pseudobulk_by_ds[dataset].copy()
+        else:
+            ctrl_expr = np.array(cells[cell_idx]["expression"], dtype=np.float32)
         mean_vec = np.array([mean_deltas.get(g, 0.0) for g in genes], dtype=np.float32)
         baseline = np.maximum(0.0, ctrl_expr + mean_vec)
 
@@ -746,6 +788,8 @@ class CellGemmaEngine:
         top_n_genes: int = 48,
         is_truncated: bool = False,
         include_all_genes: bool = False,
+        apply_biokd: bool = False,
+        target_gene: str = "",
     ) -> dict[str, Any]:
         """Runs Stage 2 ExpressionDecoder on a single cell with balanced +UP and -DOWN rankings."""
         g2i = self.gene_to_idx_by_ds[dataset]
@@ -791,6 +835,21 @@ class CellGemmaEngine:
 
         predicted_expr = baseline + residual_vec
         predicted_lfc = predicted_expr - ctrl_expr
+        if apply_biokd and target_gene:
+            t_sym = target_gene.strip().upper()
+            if t_sym in g2i:
+                from cellgemma_plus import compute_biophysical_kd_delta
+
+                t_idx = g2i[t_sym]
+                kd_delta = float(compute_biophysical_kd_delta(float(ctrl_expr[t_idx]), remaining_fraction=0.20))
+                if kd_delta < predicted_lfc[t_idx]:
+                    predicted_lfc[t_idx] = kd_delta
+                    predicted_expr[t_idx] = max(0.0, float(ctrl_expr[t_idx]) + kd_delta)
+                    residual_vec[t_idx] = float(predicted_expr[t_idx] - baseline[t_idx])
+                    if t_sym not in seen:
+                        down.insert(0, t_sym)
+                        interleaved.insert(0, ("-" + t_sym, t_sym, 1))
+                        seen.add(t_sym)
 
         all_entries: list[dict[str, Any]] = []
         for emit_idx, (signed_sym, g, dir_rank) in enumerate(interleaved):
@@ -945,6 +1004,7 @@ class CellGemmaEngine:
         gene: str = "",
         max_new_tokens: int = 180,
         temperature: float = 0.0,
+        engine_mode: str = "plus",
     ) -> Iterator[dict[str, Any]]:
         """Streams live heartbeats, Stage 1 gene tokens, and Stage 2 single-cell reconstructions."""
         ctrl_expr, baseline, prompt, input_viz = self.prepare_cell_and_prompt(
@@ -955,6 +1015,7 @@ class CellGemmaEngine:
             smiles=smiles,
             concentration_um=concentration_um,
             gene=gene,
+            engine_mode=engine_mode,
         )
 
         hw_map = {"mps": "Apple Metal GPU (MPS)", "cuda": "NVIDIA CUDA GPU", "cpu": "Multi-Core CPU"}
@@ -987,6 +1048,7 @@ class CellGemmaEngine:
         assert self._model is not None and self._tokenizer is not None
 
         with self._model_lock:
+            self._set_engine_mode_locked(engine_mode)
             formatted = f"<bos><|turn>user\n{prompt}<turn|>\n<|turn>model\n"
             inputs = self._tokenizer(
                 formatted, return_tensors="pt", add_special_tokens=False
@@ -1007,6 +1069,13 @@ class CellGemmaEngine:
                 pad_token_id=self._tokenizer.pad_token_id,
                 eos_token_id=[self._tokenizer.eos_token_id, eot_id],
             )
+            if engine_mode != "basic":
+                from cellgemma_plus.fsm import ConstrainedStepProcessor
+
+                fsm_masks = self._get_fsm_masks(dataset)
+                gen_kwargs["logits_processor"] = [
+                    ConstrainedStepProcessor(fsm_masks, batch_size=1, prompt_len=prompt_tok_len)
+                ]
             if temp_val > 0.01:
                 gen_kwargs["temperature"] = temp_val
 
@@ -1128,12 +1197,15 @@ class CellGemmaEngine:
                 baseline=baseline,
                 is_truncated=hit_cap,
                 include_all_genes=True,
+                apply_biokd=(engine_mode != "basic" and kind == "crispr"),
+                target_gene=gene,
             )
             final_toks = final_state["count_up"] + final_state["count_down"]
             yield {
                 "type": "complete",
                 "step": 4,
                 "phase": "complete",
+                "engine_mode": engine_mode,
                 "device": hw_label,
                 "elapsed_s": round(total_elapsed, 2),
                 "tok_per_s": round(max(1, final_toks) / total_elapsed, 1),

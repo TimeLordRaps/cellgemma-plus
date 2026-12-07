@@ -1,4 +1,4 @@
-"""Verify the bundled Apache-2.0 CellGemma Space files and Cellputer hook."""
+"""Verify the bundled Apache-2.0 CellGemma Space files and CellGemma+ hook."""
 
 from __future__ import annotations
 
@@ -27,10 +27,10 @@ def test_bundled_space_files_present_and_valid_python() -> None:
         ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
 
 
-def test_space_engine_has_cellputer_hook_and_apache_notice() -> None:
+def test_space_engine_has_adapter_hook_and_apache_notice() -> None:
     engine_src = (SPACE_DIR / "engine.py").read_text(encoding="utf-8")
-    assert "CELLPUTER_ADAPTER" in engine_src
-    assert "apply_cellputer_patch" in engine_src
+    assert "CELLGEMMA_PLUS_ADAPTER" in engine_src
+    assert "apply_adapter_patch" in engine_src
 
     notice_src = (ROOT / "NOTICE").read_text(encoding="utf-8")
     assert "google/cellgemma Space (Apache-2.0)" in notice_src

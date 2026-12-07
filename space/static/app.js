@@ -23,6 +23,7 @@
     concentrationUm: 0.5,
     gene: "MYC",
     temperature: 0.0,
+    engineMode: "plus",
     inputViz: null,
 
     // Strict 3-Phase State Machine: "before" -> "running" -> "after"
@@ -2451,8 +2452,12 @@
       ctx,
       modelX,
       labelY,
-      "Gemma 4 E4B + Residual Decoder",
-      "Single-Cell Perturbation Model",
+      appState.engineMode === "plus"
+        ? "CellGemma+ · Pseudobulk + FSM + BioKD + GRN"
+        : "Gemma 4 E4B + Residual Decoder",
+      appState.engineMode === "plus"
+        ? "Enhanced Perturbation Model"
+        : "Basic Single-Cell Model",
       pal.captionTitle,
       pal.captionModelSub
     );
@@ -2915,7 +2920,17 @@
 
     const runBtn = document.getElementById("run-btn");
     runBtn.disabled = appState.stageMode === "running";
-    runBtn.textContent = appState.stageMode === "running" ? "Simulating…" : "▶ Run CellGemma";
+    runBtn.textContent =
+      appState.stageMode === "running"
+        ? "Simulating…"
+        : appState.engineMode === "plus"
+          ? "▶ Run CellGemma+"
+          : "▶ Run Basic CellGemma";
+
+    const modePlusBtn = document.getElementById("mode-plus-btn");
+    const modeBasicBtn = document.getElementById("mode-basic-btn");
+    if (modePlusBtn) modePlusBtn.classList.toggle("active", appState.engineMode === "plus");
+    if (modeBasicBtn) modeBasicBtn.classList.toggle("active", appState.engineMode === "basic");
 
     const promptBtn = document.getElementById("view-prompt-btn");
     if (promptBtn) {
@@ -3120,6 +3135,7 @@
       gene: appState.mode === "crispr" ? appState.gene : "",
       max_new_tokens: 180,
       temperature: appState.temperature,
+      engine_mode: appState.engineMode,
     };
   }
 
@@ -3222,6 +3238,15 @@
         setTheme(appState.theme === "dark" ? "light" : "dark");
       });
     }
+
+    const setEngineMode = (mode) => {
+      appState.engineMode = mode === "basic" ? "basic" : "plus";
+      syncUI();
+    };
+    const modePlusBtn = document.getElementById("mode-plus-btn");
+    const modeBasicBtn = document.getElementById("mode-basic-btn");
+    if (modePlusBtn) modePlusBtn.addEventListener("click", () => setEngineMode("plus"));
+    if (modeBasicBtn) modeBasicBtn.addEventListener("click", () => setEngineMode("basic"));
 
     const onById = (id, evName, handler) => {
       const el = document.getElementById(id);
