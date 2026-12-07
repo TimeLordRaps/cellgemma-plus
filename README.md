@@ -2,8 +2,7 @@
 
 **O(1) grammar-constrained decoding, pseudobulk conditioning, Empirical-Bayes Wiener SNR shrinkage, biophysical CRISPRi priors, and Cellputer weight-programmed dynamical cell simulation for `google/cellgemma-e4b`.**
 
-* **Cellputer Paper (Weight-Programmed Dynamical Cell Simulation):** [`paper/cellputer_paper.md`](paper/cellputer_paper.md)
-* **CellGemma-Plus Paper (Inference, Wiener SNR & Biophysics):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
+* **Technical Paper (`CellGemma+`):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
 * **Private Adapter Repo (Hugging Face Hub):** `TimeLordRaps/cellputer-v1` (`21.02 MB` pure-Linear patch; `google/cellgemma-e4b` stays unmodified on disk)
 
 > **Disclaimer:** `cellgemma-plus` is an independent open-source inference and calibration wrapper designed for Google DeepMind's Apache-2.0 [`google/cellgemma-e4b`](https://huggingface.co/google/cellgemma-e4b) model. It is not affiliated with, maintained by, or endorsed by Google DeepMind. This software is for computational research only and is not validated for clinical diagnosis or treatment selection.
@@ -211,7 +210,7 @@ model = AutoModelForCausalLM.from_pretrained(
 apply_cellputer_patch(model, "TimeLordRaps/cellputer-v1")
 ```
 
-See [`paper/cellputer_paper.md`](paper/cellputer_paper.md) for the full mechanistic derivation, Gate 1 hardware telemetry, Gate 2 bootstrap CIs, and Gate 3 reload parity (`0.999779` across 32 K562 prompts).
+See [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md) (Section 6.5) for the full mechanistic derivation, Gate 1 hardware telemetry, Gate 2 bootstrap CIs, and Gate 3 reload parity (`0.999779` across 32 K562 prompts).
 
 ---
 
