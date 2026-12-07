@@ -15,6 +15,7 @@ from .assets import (
     parse_residual_tokens_audited,
     rank_top_genes,
     reconstruct_expression,
+    reconstruct_from_contrastive_logits,
     reconstruct_wiener_ensemble,
     resolve_model_dir,
 )
@@ -125,6 +126,7 @@ __all__ = [
     "postvalidate_residual_output",
     "rank_top_genes",
     "reconstruct_expression",
+    "reconstruct_from_contrastive_logits",
     "reconstruct_wiener_ensemble",
     "render_biophysical_curve_svg",
     "render_comparison_svg",

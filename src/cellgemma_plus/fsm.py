@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -21,6 +22,7 @@ from .assets import (
     load_decoder_assets,
     load_kg_sentences,
     reconstruct_expression,
+    reconstruct_from_contrastive_logits,
     reconstruct_wiener_ensemble,
     resolve_model_dir,
     sha256_file,
@@ -920,7 +922,7 @@ def _trim_at_stop_tokens(generated_ids: Sequence[int], stop_ids: frozenset[int])
 
 
 class CellGemmaPlusEngine:
-    """Standalone GPU/CPU inference engine combining FSM decoding, Stage-2, and Wiener fusion."""
+    """Standalone GPU/CPU inference engine combining FSM, Stage-2, Wiener, and 0gen logit readout."""
 
     def __init__(
         self,
@@ -928,11 +930,16 @@ class CellGemmaPlusEngine:
         *,
         dtype: str = "bfloat16",
         allow_cpu: bool = False,
+        quantize_4bit: bool = False,
+        lora_dir: str | Path | None = None,
     ) -> None:
         self.model_source = model_dir if model_dir is not None else default_model_source()
         self.model_dir = resolve_model_dir(self.model_source)
         self.dtype_name = dtype
         self.allow_cpu = allow_cpu
+        self.quantize_4bit = bool(quantize_4bit)
+        self.lora_dir: Optional[Path] = Path(lora_dir).expanduser() if lora_dir is not None else None
+        self.learned_residual_scale: Optional[float] = None
         self.tokenizer: Any = None
         self.model: Any = None
         self.device_strategy: str = "unloaded"
@@ -940,6 +947,7 @@ class CellGemmaPlusEngine:
         self._gpu_static_cache: Dict[Tuple[str, str], Dict[str, torch.Tensor]] = {}
         self._decoder_cache: Dict[str, DecoderAssets] = {}
         self._kg_sentences: Optional[Dict[str, str]] = None
+        self._gene_token_map_cache: Dict[Tuple[int, str], Tuple[List[int], List[int]]] = {}
 
     def ensure_loaded(self, requested_dtype: Optional[str] = None) -> None:
         dtype_name = requested_dtype or self.dtype_name
@@ -966,10 +974,34 @@ class CellGemmaPlusEngine:
         cuda_ok = torch.cuda.is_available()
         if not cuda_ok and not self.allow_cpu:
             raise RuntimeError("CUDA GPU unavailable and allow_cpu is False")
+        if self.quantize_4bit and not cuda_ok:
+            raise RuntimeError("quantize_4bit=True requires a CUDA GPU")
 
         self.tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir), local_files_only=True)
         index_path = self.model_dir / "model.safetensors.index.json"
-        if cuda_ok:
+        if self.quantize_4bit:
+            from transformers import BitsAndBytesConfig
+
+            qcfg = BitsAndBytesConfig(
+                load_in_4bit=True,
+                bnb_4bit_quant_type="nf4",
+                bnb_4bit_compute_dtype=torch_dtype,
+                bnb_4bit_use_double_quant=True,
+                llm_int8_skip_modules=[
+                    "lm_head",
+                    "embed_tokens",
+                    "per_layer_model_projection",
+                    "embed_tokens_per_layer",
+                ],
+            )
+            self.model = AutoModelForCausalLM.from_pretrained(
+                str(self.model_dir),
+                quantization_config=qcfg,
+                device_map="auto",
+                local_files_only=True,
+            )
+            self.device_strategy = "cuda:0 (4bit-nf4)"
+        elif cuda_ok:
             free_bytes, total_bytes = torch.cuda.mem_get_info(0)
             weight_bytes = 15_500_000_000
             if index_path.exists():
@@ -1001,6 +1033,26 @@ class CellGemmaPlusEngine:
                 local_files_only=True,
             )
             self.device_strategy = "cpu"
+
+        if self.lora_dir is not None:
+            resolved_lora = self.lora_dir
+            if not (resolved_lora / "adapter_config.json").exists() and (resolved_lora / "best_lora" / "adapter_config.json").exists():
+                resolved_lora = resolved_lora / "best_lora"
+            if not (resolved_lora / "adapter_config.json").exists():
+                raise FileNotFoundError(f"PEFT adapter_config.json not found in {self.lora_dir}")
+            from peft import PeftModel
+
+            self.model = PeftModel.from_pretrained(self.model, str(resolved_lora))
+            meta_candidates = [resolved_lora / "best_meta.pt", resolved_lora.parent / "best_meta.pt"]
+            for meta_path in meta_candidates:
+                if meta_path.exists():
+                    meta = torch.load(str(meta_path), map_location="cpu", weights_only=True)
+                    if isinstance(meta, dict) and "log_scale" in meta:
+                        ls = meta["log_scale"]
+                        val = float(ls.item() if hasattr(ls, "item") else ls)
+                        self.learned_residual_scale = float(math.exp(val))
+                    break
+
         self.model.eval()
         self.dtype_name = dtype_name
 
@@ -1133,6 +1185,397 @@ class CellGemmaPlusEngine:
             for b in range(len(raw_gen_rows))
         ]
 
+    def _get_trunk_and_lm_head_weight(self) -> Tuple[Any, torch.Tensor]:
+        """Resolve inner transformer trunk and tied/untied LM-head weight across HF and PEFT models."""
+        assert self.model is not None
+        causal = self.model.base_model.model if hasattr(self.model, "base_model") and hasattr(self.model.base_model, "model") else self.model
+        trunk = getattr(causal, "model", causal)
+        lm_head = causal.get_output_embeddings() if hasattr(causal, "get_output_embeddings") and causal.get_output_embeddings() is not None else getattr(causal, "lm_head", None)
+        if lm_head is None or not hasattr(lm_head, "weight"):
+            raise RuntimeError("Loaded causal model does not expose lm_head.weight or output embeddings")
+        return trunk, lm_head.weight
+
+    def _resolve_single_token_gene_map(self, genes: Sequence[str]) -> Tuple[List[int], List[int]]:
+        """Cache single-token vocabulary IDs for every gene symbol in ``genes``."""
+        assert self.tokenizer is not None
+        vocab_sz = int(getattr(self.tokenizer, "vocab_size", 0) or len(self.tokenizer.get_vocab()))
+        key = (vocab_sz, canonical_digest(list(genes)))
+        cached = self._gene_token_map_cache.get(key)
+        if cached is not None:
+            return cached
+        gene_positions: List[int] = []
+        gene_token_ids: List[int] = []
+        for idx, sym in enumerate(genes):
+            ids = self.tokenizer.encode(sym, add_special_tokens=False)
+            if len(ids) == 1:
+                gene_positions.append(idx)
+                gene_token_ids.append(int(ids[0]))
+        self._gene_token_map_cache[key] = (gene_positions, gene_token_ids)
+        return gene_positions, gene_token_ids
+
+    def _resolve_sign_token_ids(self, *, use_spaced_sign: bool = True) -> Tuple[int, int]:
+        assert self.tokenizer is not None
+        plus_piece = " +" if use_spaced_sign else "+"
+        minus_piece = " -" if use_spaced_sign else "-"
+        p_ids = self.tokenizer.encode(plus_piece, add_special_tokens=False)
+        m_ids = self.tokenizer.encode(minus_piece, add_special_tokens=False)
+        if not p_ids or not m_ids:
+            raise RuntimeError(f"Could not encode sign pieces {plus_piece!r}/{minus_piece!r}")
+        return int(p_ids[-1]), int(m_ids[-1])
+
+    def _build_prompt_for_perturbation(
+        self,
+        control: ControlCellState,
+        perturbation: AnyPerturbation,
+        *,
+        top_k: int = 300,
+        mean_shift_override: Optional[np.ndarray] = None,
+    ) -> Tuple[DecoderAssets, Any]:
+        assets = self.get_decoder_assets(control.dataset)
+        kg = self.get_kg_sentences()
+        if mean_shift_override is not None:
+            ms_arr = np.asarray(mean_shift_override, dtype=np.float32)
+            if ms_arr.shape != (len(control.genes),) or not np.all(np.isfinite(ms_arr)):
+                raise ValueError(f"mean_shift_override must be finite with shape ({len(control.genes)},)")
+            mean_deltas_map: Mapping[str, float] = {
+                g: float(ms_arr[i]) for i, g in enumerate(control.genes)
+            }
+        else:
+            mean_deltas_map = assets.mean_deltas
+        bundle = build_prompt(control, perturbation, mean_deltas_map, kg_sentences=kg, top_k=top_k)
+        return assets, bundle
+
+    def _score_contrastive_gene_logits(
+        self,
+        prompt_ids: Sequence[int],
+        plus_id: int,
+        minus_id: int,
+        gene_token_ids: Sequence[int],
+        *,
+        batch_pairs: bool = True,
+    ) -> np.ndarray:
+        """Run one contrastive forward pass over ``base+' +'`` and ``base+' -'`` without full-vocab OOM."""
+        trunk, lm_head_w = self._get_trunk_and_lm_head_weight()
+        first_param = next(self.model.parameters())
+        dev = first_param.device
+        tids_t = torch.tensor(list(gene_token_ids), dtype=torch.long, device=lm_head_w.device)
+        w_sub = lm_head_w[tids_t]
+        base_t = torch.tensor(list(prompt_ids), dtype=torch.long, device=dev)
+        softcap = float(getattr(getattr(self.model, "config", None), "final_logit_softcapping", 30.0) or 0.0)
+
+        def _forward_last_hidden(ids_batch: torch.Tensor) -> torch.Tensor:
+            attn = torch.ones_like(ids_batch, device=dev)
+            out = trunk(input_ids=ids_batch, attention_mask=attn, use_cache=False)
+            hs = out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0]
+            return hs[:, -1, :]
+
+        with torch.inference_mode():
+            if batch_pairs:
+                pair = torch.stack(
+                    [
+                        torch.cat([base_t, torch.tensor([plus_id], dtype=torch.long, device=dev)]),
+                        torch.cat([base_t, torch.tensor([minus_id], dtype=torch.long, device=dev)]),
+                    ],
+                    dim=0,
+                )
+                h2 = _forward_last_hidden(pair).to(w_sub.device)
+            else:
+                hp = _forward_last_hidden(
+                    torch.cat([base_t, torch.tensor([plus_id], dtype=torch.long, device=dev)]).unsqueeze(0)
+                )
+                hm = _forward_last_hidden(
+                    torch.cat([base_t, torch.tensor([minus_id], dtype=torch.long, device=dev)]).unsqueeze(0)
+                )
+                h2 = torch.cat([hp, hm], dim=0).to(w_sub.device)
+            raw = F.linear(h2, w_sub).float()
+            logits_sc = softcap * torch.tanh(raw / softcap) if softcap > 0.0 else raw
+            diff = (logits_sc[0] - logits_sc[1]).detach().cpu().numpy().astype(np.float32)
+        return diff
+
+    def extract_prompt_hidden_states(
+        self,
+        control: ControlCellState,
+        perturbation: AnyPerturbation,
+        *,
+        top_k: int = 300,
+        mean_shift_override: Optional[np.ndarray] = None,
+        dtype: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Extract final-layer prompt, perturbation-block, and target-gene hidden embeddings."""
+        self.ensure_loaded(dtype)
+        assert self.tokenizer is not None and self.model is not None
+        _, bundle = self._build_prompt_for_perturbation(
+            control,
+            perturbation,
+            top_k=top_k,
+            mean_shift_override=mean_shift_override,
+        )
+        trunk, _ = self._get_trunk_and_lm_head_weight()
+        first_param = next(self.model.parameters())
+        dev = first_param.device
+        text = bundle.turn_wrapped_prompt
+
+        input_ids: List[int]
+        pert_positions: List[int] = []
+        try:
+            enc = self.tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
+            input_ids = [int(x) for x in enc["input_ids"]]
+            offsets = enc.get("offset_mapping", [])
+            pert_start = text.find(bundle.perturbation_block)
+            pert_end = pert_start + len(bundle.perturbation_block) if pert_start >= 0 else -1
+            if pert_start >= 0 and offsets:
+                for i, (s, e) in enumerate(offsets):
+                    if e > pert_start and s < pert_end:
+                        pert_positions.append(i)
+        except Exception:
+            input_ids = [int(x) for x in self.tokenizer.encode(text, add_special_tokens=False)]
+
+        if not input_ids:
+            raise RuntimeError("Tokenized prompt is empty")
+
+        ids_t = torch.tensor(input_ids, dtype=torch.long, device=dev).unsqueeze(0)
+        attn_t = torch.ones_like(ids_t)
+        t0 = time.perf_counter()
+        with torch.inference_mode():
+            out = trunk(input_ids=ids_t, attention_mask=attn_t, use_cache=False)
+            hs = (out.last_hidden_state if hasattr(out, "last_hidden_state") else out[0])[0].float()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        wall_s = time.perf_counter() - t0
+
+        h_last = hs[-1].detach().cpu().numpy().astype(np.float32)
+        if pert_positions:
+            h_pert = hs[pert_positions].mean(dim=0).detach().cpu().numpy().astype(np.float32)
+            pert_span_source = "offset_mapping"
+        else:
+            tail_n = min(8, len(input_ids))
+            h_pert = hs[-tail_n:].mean(dim=0).detach().cpu().numpy().astype(np.float32)
+            pert_span_source = "tail_fallback"
+
+        h_target: Optional[np.ndarray] = None
+        target_sym = getattr(perturbation, "gene_symbol", None)
+        if target_sym:
+            t_ids = self.tokenizer.encode(str(target_sym).strip().upper(), add_special_tokens=False)
+            if len(t_ids) == 1:
+                matches = [idx for idx, tid in enumerate(input_ids) if tid == int(t_ids[0])]
+                if matches:
+                    h_target = hs[matches].mean(dim=0).detach().cpu().numpy().astype(np.float32)
+
+        return {
+            "h_last": h_last,
+            "h_pert": h_pert,
+            "h_target": h_target if h_target is not None else np.zeros_like(h_last),
+            "target_found_in_prompt": h_target is not None,
+            "pert_span_source": pert_span_source,
+            "prompt_tokens": len(input_ids),
+            "wall_time_s": round(wall_s, 4),
+            "prompt_bundle": bundle,
+        }
+
+    def predict_zero_gen_logits(
+        self,
+        control: ControlCellState,
+        perturbation: AnyPerturbation,
+        *,
+        top_k: int = 300,
+        use_spaced_sign: bool = True,
+        residual_scale: Optional[float] = None,
+        residual_weight: float = 1.0,
+        mean_shift_weight: float = 1.0,
+        mean_shift_override: Optional[np.ndarray] = None,
+        knockdown_remaining_fraction: Optional[float] = 0.20,
+        batch_pairs: bool = True,
+        dtype: Optional[str] = None,
+    ) -> PredictionBundle:
+        """Zero-generation single-pass contrastive logit readout (``z(' +') - z(' -')``)."""
+        self.ensure_loaded(dtype)
+        assert self.tokenizer is not None and self.model is not None
+
+        _, bundle = self._build_prompt_for_perturbation(
+            control,
+            perturbation,
+            top_k=top_k,
+            mean_shift_override=mean_shift_override,
+        )
+        prompt_ids = list(self.tokenizer.encode(bundle.turn_wrapped_prompt, add_special_tokens=False))
+        gene_positions, gene_token_ids = self._resolve_single_token_gene_map(control.genes)
+        if not gene_token_ids:
+            raise RuntimeError("No single-token genes found in tokenizer vocabulary for contrastive readout")
+        plus_id, minus_id = self._resolve_sign_token_ids(use_spaced_sign=use_spaced_sign)
+
+        eff_scale = (
+            float(residual_scale)
+            if residual_scale is not None
+            else float(self.learned_residual_scale if self.learned_residual_scale is not None else 0.015)
+        )
+        t0 = time.perf_counter()
+        diff_sub = self._score_contrastive_gene_logits(
+            prompt_ids,
+            plus_id,
+            minus_id,
+            gene_token_ids,
+            batch_pairs=batch_pairs,
+        )
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        wall_s = time.perf_counter() - t0
+
+        full_diffs = np.full(len(control.genes), np.nan, dtype=np.float64)
+        full_diffs[gene_positions] = diff_sub.astype(np.float64)
+        kd_gene = (
+            getattr(perturbation, "gene_symbol", None)
+            if getattr(perturbation, "mode", None) == "knockdown" and knockdown_remaining_fraction is not None
+            else None
+        )
+        recon = reconstruct_from_contrastive_logits(
+            control,
+            bundle,
+            full_diffs,
+            residual_scale=eff_scale,
+            residual_weight=residual_weight,
+            mean_shift_weight=mean_shift_weight,
+            mean_shift_override=mean_shift_override,
+            knockdown_target_gene=kd_gene,
+            knockdown_remaining_fraction=knockdown_remaining_fraction,
+        )
+        return PredictionBundle(
+            prediction_id=f"cg0g_{uuid.uuid4().hex[:8]}",
+            control=control,
+            perturbation=perturbation.to_jsonable(),
+            prompt_bundle=bundle,
+            raw_text="",
+            reconstruction=recon,
+            telemetry={
+                "inference_mode": "zero_gen_contrastive_logits",
+                "use_spaced_sign": bool(use_spaced_sign),
+                "residual_scale": eff_scale,
+                "residual_weight": float(residual_weight),
+                "scored_genes": len(gene_positions),
+                "total_genes": len(control.genes),
+                "prompt_tokens": len(prompt_ids),
+                "lora_loaded": self.lora_dir is not None,
+                "wall_time_s": round(wall_s, 4),
+            },
+        )
+
+    def predict_prefix_hybrid(
+        self,
+        control: ControlCellState,
+        perturbation: AnyPerturbation,
+        *,
+        prefix_tokens: int = 64,
+        top_k: int = 300,
+        temperature: float = 0.0,
+        seed: int = 42,
+        use_spaced_sign: bool = True,
+        residual_scale: Optional[float] = None,
+        tail_weight: float = 1.0,
+        effective_len_floor: Optional[int] = 550,
+        clamp_residual_sign: bool = True,
+        scale_ranks_to_decoder_mean: bool = False,
+        prefix_blend_mode: str = "fill_tail",
+        mean_shift_override: Optional[np.ndarray] = None,
+        knockdown_remaining_fraction: Optional[float] = 0.20,
+        batch_pairs: bool = True,
+        dtype: Optional[str] = None,
+    ) -> PredictionBundle:
+        """Fast hybrid decoder: short FSM Stage-1 prefix fused with dense 0gen contrastive logit tail."""
+        self.ensure_loaded(dtype)
+        assert self.tokenizer is not None and self.model is not None
+
+        assets, bundle = self._build_prompt_for_perturbation(
+            control,
+            perturbation,
+            top_k=top_k,
+            mean_shift_override=mean_shift_override,
+        )
+        cfg = RunConfig(
+            temperature=float(temperature),
+            do_sample=float(temperature) > 0.0,
+            max_new_tokens=max(1, int(prefix_tokens)),
+            seed=seed,
+            constrained=True,
+            prevent_duplicate_genes=True,
+            dtype=dtype or self.dtype_name,
+            num_return_sequences=1,
+        )
+        t0 = time.perf_counter()
+        raw_cands = self.generate_raw_batch(
+            bundle.turn_wrapped_prompt,
+            allowed_genes=control.genes,
+            dataset=control.dataset,
+            config=cfg,
+        )
+        prefix_cand = raw_cands[0]
+        prefix_recon = reconstruct_expression(
+            prefix_cand["raw_text"],
+            control,
+            bundle,
+            assets,
+            effective_len_floor=effective_len_floor,
+            clamp_residual_sign=clamp_residual_sign,
+            scale_ranks_to_decoder_mean=scale_ranks_to_decoder_mean,
+        )
+        prompt_ids = list(self.tokenizer.encode(bundle.turn_wrapped_prompt, add_special_tokens=False))
+        gene_positions, gene_token_ids = self._resolve_single_token_gene_map(control.genes)
+        if not gene_token_ids:
+            raise RuntimeError("No single-token genes found in tokenizer vocabulary for contrastive tail")
+        plus_id, minus_id = self._resolve_sign_token_ids(use_spaced_sign=use_spaced_sign)
+        eff_scale = (
+            float(residual_scale)
+            if residual_scale is not None
+            else float(self.learned_residual_scale if self.learned_residual_scale is not None else 0.015)
+        )
+        diff_sub = self._score_contrastive_gene_logits(
+            prompt_ids,
+            plus_id,
+            minus_id,
+            gene_token_ids,
+            batch_pairs=batch_pairs,
+        )
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        wall_s = time.perf_counter() - t0
+
+        full_diffs = np.full(len(control.genes), np.nan, dtype=np.float64)
+        full_diffs[gene_positions] = diff_sub.astype(np.float64)
+        kd_gene = (
+            getattr(perturbation, "gene_symbol", None)
+            if getattr(perturbation, "mode", None) == "knockdown" and knockdown_remaining_fraction is not None
+            else None
+        )
+        recon = reconstruct_from_contrastive_logits(
+            control,
+            bundle,
+            full_diffs,
+            residual_scale=eff_scale,
+            residual_weight=tail_weight,
+            mean_shift_weight=1.0,
+            mean_shift_override=mean_shift_override,
+            prefix_reconstruction=prefix_recon,
+            prefix_blend_mode=prefix_blend_mode,
+            knockdown_target_gene=kd_gene,
+            knockdown_remaining_fraction=knockdown_remaining_fraction,
+        )
+        return PredictionBundle(
+            prediction_id=f"cghy_{uuid.uuid4().hex[:8]}",
+            control=control,
+            perturbation=perturbation.to_jsonable(),
+            prompt_bundle=bundle,
+            raw_text=prefix_cand["raw_text"],
+            reconstruction=recon,
+            telemetry={
+                **prefix_cand["telemetry"],
+                "inference_mode": "prefix_hybrid_0gen_tail",
+                "prefix_tokens": int(prefix_tokens),
+                "prefix_blend_mode": prefix_blend_mode,
+                "tail_weight": float(tail_weight),
+                "residual_scale": eff_scale,
+                "scored_tail_genes": len(gene_positions),
+                "hybrid_wall_time_s": round(wall_s, 4),
+            },
+        )
+
     def predict_batch(
         self,
         control: ControlCellState,
@@ -1140,6 +1583,8 @@ class CellGemmaPlusEngine:
         *,
         config: Optional[RunConfig] = None,
         effective_len_floor: Optional[int] = None,
+        clamp_residual_sign: bool = False,
+        scale_ranks_to_decoder_mean: bool = False,
     ) -> List[PredictionBundle]:
         """Run batched FSM-constrained Stage-1 generation + Stage-2 reconstruction."""
         cfg = config or RunConfig()
@@ -1160,6 +1605,8 @@ class CellGemmaPlusEngine:
                 bundle,
                 assets,
                 effective_len_floor=effective_len_floor,
+                clamp_residual_sign=clamp_residual_sign,
+                scale_ranks_to_decoder_mean=scale_ranks_to_decoder_mean,
             )
             out.append(
                 PredictionBundle(
@@ -1185,11 +1632,13 @@ class CellGemmaPlusEngine:
         seed: int = 42,
         dtype: str = "bfloat16",
         effective_len_floor: int = 550,
+        clamp_residual_sign: bool = True,
+        scale_ranks_to_decoder_mean: bool = False,
         residual_weight: float = 0.5,
         wiener_tau: float = 1.0,
         knockdown_remaining_fraction: Optional[float] = None,
     ) -> WienerEnsembleResult:
-        """One-call zero-fit CellGemma+ pipeline: batched K-sample FSM + floor550 + Wiener."""
+        """One-call zero-fit CellGemma+ pipeline: batched K-sample FSM + floor550 + Stage-2 guard + Wiener."""
         preds = self.predict_batch(
             control,
             perturbation,
@@ -1204,6 +1653,8 @@ class CellGemmaPlusEngine:
                 num_return_sequences=k,
             ),
             effective_len_floor=effective_len_floor,
+            clamp_residual_sign=clamp_residual_sign,
+            scale_ranks_to_decoder_mean=scale_ranks_to_decoder_mean,
         )
         kd_gene = None
         if getattr(perturbation, "mode", None) == "knockdown" and knockdown_remaining_fraction is not None:

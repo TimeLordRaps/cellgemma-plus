@@ -9,7 +9,7 @@ import os
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
@@ -419,8 +419,16 @@ def reconstruct_expression(
     *,
     strict_reject_contradictions: bool = False,
     effective_len_floor: Optional[int] = None,
+    clamp_residual_sign: bool = False,
+    scale_ranks_to_decoder_mean: bool = False,
 ) -> ReconstructionResult:
-    """Decode non-overlapping Stage-1 tokens through Stage-2 ExpressionDecoder."""
+    """Decode non-overlapping Stage-1 tokens through Stage-2 ExpressionDecoder.
+
+    When ``clamp_residual_sign=True``, Stage-2 residuals that invert their emitted
+    ``+`` / ``-`` polarity past the BatchNorm extrapolation boundary are clamped to zero.
+    When ``scale_ranks_to_decoder_mean=True``, emitted ranks are quantile-mapped into the
+    decoder ``bn0`` training length distribution when populated (``running_mean > 1``).
+    """
     if decoder_assets.dataset != control.dataset:
         raise ValueError(
             f"Decoder dataset {decoder_assets.dataset!r} != control dataset {control.dataset!r}"
@@ -442,19 +450,38 @@ def reconstruct_expression(
     task_oh = [0.0] * 7 + [1.0]
     raw_up = len(audit.up_genes)
     raw_down = len(audit.down_genes)
-    if effective_len_floor is not None and effective_len_floor > 0:
+    bn0_mean = getattr(getattr(decoder_assets.decoder, "bn0", None), "running_mean", None)
+    mean_up = float(bn0_mean[2].item()) if bn0_mean is not None and bn0_mean.numel() >= 4 else 0.0
+    mean_dn = float(bn0_mean[3].item()) if bn0_mean is not None and bn0_mean.numel() >= 4 else 0.0
+    use_scaled_ranks = bool(scale_ranks_to_decoder_mean and mean_up > 1.0 and mean_dn > 1.0)
+
+    if use_scaled_ranks:
+        n_up = mean_up
+        n_down = mean_dn
+    elif effective_len_floor is not None and effective_len_floor > 0:
         n_up = float(max(raw_up, int(effective_len_floor)))
         n_down = float(max(raw_down, int(effective_len_floor)))
     else:
         n_up = float(raw_up)
         n_down = float(raw_down)
 
-    for is_up, gene_seq in ((1.0, audit.up_genes), (0.0, audit.down_genes)):
+    for is_up, gene_seq, raw_len, target_n in (
+        (1.0, audit.up_genes, raw_up, mean_up),
+        (0.0, audit.down_genes, raw_down, mean_dn),
+    ):
         for rank, gene in enumerate(gene_seq):
             if gene in contradict_set:
                 continue
+            if use_scaled_ranks:
+                eff_rank = (
+                    0.0
+                    if raw_len <= 1
+                    else float(rank) * max(1.0, target_n - 1.0) / float(raw_len - 1)
+                )
+            else:
+                eff_rank = float(rank)
             idx = gene_to_idx[gene]
-            feats.append([is_up, float(rank), n_up, n_down] + task_oh)
+            feats.append([is_up, eff_rank, n_up, n_down] + task_oh)
             ctrl_vals.append(float(baseline[idx]))
             idxs.append(idx)
 
@@ -463,6 +490,9 @@ def reconstruct_expression(
             feat_t = torch.tensor(feats, dtype=torch.float32)
             ctrl_t = torch.tensor(ctrl_vals, dtype=torch.float32)
             deltas = decoder_assets.decoder(feat_t, ctrl_t).detach().cpu().numpy().reshape(-1)
+        if clamp_residual_sign:
+            sign_dirs = np.array([1.0 if row[0] > 0.5 else -1.0 for row in feats], dtype=np.float32)
+            deltas = np.where(sign_dirs > 0.0, np.maximum(0.0, deltas), np.minimum(0.0, deltas))
         residual_vec[idxs] = deltas.astype(np.float32)
 
     predicted_expr = (baseline + residual_vec).astype(np.float32)
@@ -583,6 +613,8 @@ def build_stage1_consensus_prediction(
     max_up_genes: Optional[int] = None,
     max_down_genes: Optional[int] = None,
     effective_len_floor: Optional[int] = None,
+    clamp_residual_sign: bool = False,
+    scale_ranks_to_decoder_mean: bool = False,
 ) -> Tuple[PredictionBundle, Stage1ConsensusSummary]:
     """Fuse K Stage-1 sequences via reciprocal rank and token logprob before Stage-2."""
     if not predictions:
@@ -650,6 +682,8 @@ def build_stage1_consensus_prediction(
         decoder_assets,
         strict_reject_contradictions=True,
         effective_len_floor=effective_len_floor,
+        clamp_residual_sign=clamp_residual_sign,
+        scale_ranks_to_decoder_mean=scale_ranks_to_decoder_mean,
     )
     top10_scores = sorted([s for s, _ in up_list[:10]] + [s for s, _ in down_list[:10]], reverse=True)[:10]
     summary = Stage1ConsensusSummary(
@@ -814,4 +848,135 @@ def reconstruct_wiener_ensemble(
         snr_sample_count=len(predictions),
         warnings=tuple(wiener_warnings),
         raw_ensemble_sha256=raw_ensemble_sha256,
+    )
+
+
+def reconstruct_from_contrastive_logits(
+    control: ControlCellState,
+    prompt_bundle: PromptBundle,
+    token_logit_diffs: Union[Mapping[str, float], np.ndarray],
+    *,
+    residual_scale: float = 0.015,
+    residual_weight: float = 1.0,
+    mean_shift_weight: float = 1.0,
+    mean_shift_override: Optional[np.ndarray] = None,
+    prefix_reconstruction: Optional[ReconstructionResult] = None,
+    prefix_blend_mode: str = "fill_tail",
+    knockdown_target_gene: Optional[str] = None,
+    knockdown_remaining_fraction: Optional[float] = None,
+) -> ReconstructionResult:
+    """Reconstruct dense continuous transcriptome deltas from single-pass contrastive logits.
+
+    Converts ``z(' +') - z(' -')`` per-gene logits into a zero-centered unit-variance field,
+    scales by ``residual_weight * residual_scale``, optionally preserves emitted Stage-2
+    deltas from ``prefix_reconstruction`` in hybrid prefix+tail decoding, and enforces
+    biophysical knockdown and non-negativity constraints.
+    """
+    n_genes = len(control.genes)
+    gene_to_idx = {g: i for i, g in enumerate(control.genes)}
+
+    if isinstance(token_logit_diffs, Mapping):
+        raw_diff = np.full(n_genes, np.nan, dtype=np.float64)
+        for sym, val in token_logit_diffs.items():
+            idx = gene_to_idx.get(str(sym).strip().upper())
+            if idx is not None and math.isfinite(float(val)):
+                raw_diff[idx] = float(val)
+    else:
+        raw_diff = np.asarray(token_logit_diffs, dtype=np.float64)
+        if raw_diff.shape != (n_genes,):
+            raise ValueError(f"token_logit_diffs shape {raw_diff.shape} != ({n_genes},)")
+
+    valid_mask = np.isfinite(raw_diff)
+    z_norm = np.zeros(n_genes, dtype=np.float32)
+    if np.any(valid_mask):
+        vals = raw_diff[valid_mask]
+        centered = vals - float(np.mean(vals))
+        std = float(np.std(centered))
+        if std > 1e-12:
+            z_norm[valid_mask] = (centered / max(std, 1e-6)).astype(np.float32)
+
+    dense_res = (float(residual_weight) * float(residual_scale) * z_norm).astype(np.float32)
+
+    if prefix_reconstruction is not None:
+        if prefix_reconstruction.residual_from_mean.shape != (n_genes,):
+            raise ValueError(
+                f"prefix_reconstruction shape {prefix_reconstruction.residual_from_mean.shape} != ({n_genes},)"
+            )
+        prefix_res = np.asarray(prefix_reconstruction.residual_from_mean, dtype=np.float32)
+        if prefix_blend_mode == "fill_tail":
+            res_vec = dense_res.copy()
+            contradict = set(prefix_reconstruction.parse_audit.sign_contradictions)
+            for gene_seq in (
+                prefix_reconstruction.parse_audit.up_genes,
+                prefix_reconstruction.parse_audit.down_genes,
+            ):
+                for gene in gene_seq:
+                    if gene not in contradict and gene in gene_to_idx:
+                        g_idx = gene_to_idx[gene]
+                        res_vec[g_idx] = prefix_res[g_idx]
+        elif prefix_blend_mode == "additive":
+            res_vec = (prefix_res + dense_res).astype(np.float32)
+        else:
+            raise ValueError(f"Unsupported prefix_blend_mode {prefix_blend_mode!r}")
+        parse_audit = prefix_reconstruction.parse_audit
+    else:
+        res_vec = dense_res
+        parse_audit = ResidualParseAudit(
+            raw_token_count=0,
+            up_genes=(),
+            down_genes=(),
+            up_ranks={},
+            down_ranks={},
+            duplicate_emissions=(),
+            sign_contradictions=(),
+            out_of_dataset_genes=(),
+            malformed_tokens=(),
+        )
+
+    if mean_shift_override is not None:
+        ms_arr = np.asarray(mean_shift_override, dtype=np.float32)
+        if ms_arr.shape != (n_genes,) or not np.all(np.isfinite(ms_arr)):
+            raise ValueError(f"mean_shift_override must be finite with shape ({n_genes},)")
+        mean_shift = ms_arr
+    else:
+        mean_shift = (prompt_bundle.baseline_mean_prediction - control.expression).astype(np.float32)
+
+    eff_ms = (float(mean_shift_weight) * mean_shift).astype(np.float32)
+    raw_expr = (control.expression.astype(np.float32) + eff_ms + res_vec).astype(np.float32)
+
+    if knockdown_target_gene and knockdown_remaining_fraction is not None:
+        sym = str(knockdown_target_gene).strip().upper()
+        t_idx = gene_to_idx.get(sym)
+        if t_idx is not None:
+            x0 = float(control.expression[t_idx])
+            kd_delta = float(compute_biophysical_kd_delta(x0, remaining_fraction=knockdown_remaining_fraction))
+            raw_expr[t_idx] = min(float(raw_expr[t_idx]), max(0.0, x0 + kd_delta))
+
+    pred_expr = np.maximum(0.0, raw_expr).astype(np.float32)
+    pred_lfc = (pred_expr - control.expression).astype(np.float32)
+    realized_res = (pred_lfc - eff_ms).astype(np.float32)
+    all_finite = bool(
+        np.all(np.isfinite(pred_expr))
+        and np.all(np.isfinite(pred_lfc))
+        and np.all(np.isfinite(realized_res))
+    )
+    non_neg = bool(all_finite and (float(np.min(pred_expr)) >= -1e-7 if pred_expr.size else True))
+    add_err = (
+        float(np.max(np.abs(pred_lfc - (eff_ms + realized_res))))
+        if pred_lfc.size
+        else 0.0
+    )
+
+    for arr in (pred_expr, pred_lfc, realized_res, eff_ms):
+        arr.setflags(write=False)
+
+    return ReconstructionResult(
+        predicted_expression=pred_expr,
+        predicted_lfc=pred_lfc,
+        residual_from_mean=realized_res,
+        mean_shift_lfc=eff_ms,
+        parse_audit=parse_audit,
+        all_finite=all_finite,
+        non_negative_expression=non_neg,
+        max_additive_residual_error=add_err,
     )

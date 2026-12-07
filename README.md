@@ -26,6 +26,10 @@ Without modifying a single checkpoint weight of `google/cellgemma-e4b`, `cellgem
    preserves positivity and accurately tracks both low-expression (`PLK4`, `PALB2`, `HAUS1`, `AQR`) and high-expression (`TCP1`, `SMC3`, `PSMB5`) loci zero-shot without constant-offset overshooting.
 5. **Scale-Normalized Cross-Cohort / Cross-Cell Calibration (`CalibratedResidualHybrid`):**
    Optional 4-parameter ridge head aligning CellGemma's global dispersion to CP10k differential-expression scale, fitting cleanly on 6–14 examples and transferring zero-shot across perturbations and human cell lineages.
+6. **Stage-2 Tail Sign-Inversion Guard (`clamp_residual_sign` & `scale_ranks_to_decoder_mean`):**
+   `google/cellgemma-e4b`'s `ExpressionDecoder` `bn0.running_mean` was calibrated around full-length runs (`n_up ~ 1022`, `n_down ~ 625`), causing raw `2048`-token Stage-2 outputs past `rank ~ 350` to silently flip polarity (`+GENE -> negative`, `-GENE -> positive`). Clamping Stage-2 residuals to their emitted sign (`clamp_residual_sign=True`, default in `predict_wiener`) eliminates tail sign inversion cleanly (`k562_2048` `P`: `+0.4981 -> +0.5052`, `DEG50`: `+0.7067 -> +0.7274`, `RMSE`: `0.0921 -> 0.0898`).
+7. **Zero-Generation Contrastive Logit Readout (`predict_zero_gen_logits`) & Prefix-k Hybrid (`predict_prefix_hybrid`):**
+   Replaces multi-minute token-by-token sampling with a single forward pass scoring softmax-softcapped logit differences `z(' +') - z(' -')` directly across all single-token genes (`6,083 / 6,083` shared PIE genes) via subset `lm_head` projection (`14.5 GiB` bf16 / `11.1 GiB` 4-bit, `~0.5–1.9s` per perturbation — **15–300x faster** than autoregressive sampling), or fuses a `64`-token greedy FSM prefix with the dense contrastive tail (`predict_prefix_hybrid`, `~12–16s/pert`). Also supports `extract_prompt_hidden_states` (`h_pert`, `h_target`, `h_last`), 4-bit NF4 loading (`quantize_4bit=True`), and PEFT LoRA adapters (`lora_dir=...`).
 
 ---
 
@@ -53,16 +57,31 @@ Discovery Cohort 1 (`N=8`: `AQR`, `TCP1`, `COPS3`, `AIFM1`, `PRMT5`, `MRPS35`, `
 
 ### 2. Full Token Budget Test (`max_new_tokens=2048` on K562: `AQR`, `SMC3`, `BUB1`, `USP37` — Exploratory `N=4`)
 
-Longer unconstrained generation amplifies Raw CellGemma's repetition/tail errors (`31–35` overwritten slots on `AQR`/`SMC3`/`USP37`, failing to hit EOS on `AQR` and `SMC3`), widening `cellgemma-plus`'s lead without any length-floor tricks or fitted weights (`N=4` is exploratory and therefore reported without bootstrap CIs):
+Longer unconstrained generation amplifies Raw CellGemma's repetition/tail errors (`31–35` overwritten slots on `AQR`/`SMC3`/`USP37`, failing to hit EOS on `AQR` and `SMC3`), while Stage-2 BatchNorm extrapolation past `rank ~ 350` inverts tail residual signs (`32%–48%` of emitted tokens inverted sign in `k562_2048`). Enabling Stage-2 sign-clamping eliminates those sign flips (`N=4` is exploratory and therefore reported without bootstrap CIs):
 
 | Method (`max_new_tokens=2048`, `N=4`) | Pearson Δ | DEG50 | DEG50 (Excl. Target) | RMSE | Wins vs Raw |
 |---|---:|---:|---:|---:|---:|
 | `raw_cellgemma_readme_t0p7_2048` | `+0.3810` | `+0.5490` | `+0.5842` | `0.1030` | `—` |
-| `mean_shift_baseline` | `+0.4449` | `+0.5954` | `+0.6600` | **`0.0905`** | `3/4` |
+| `mean_shift_baseline` | `+0.4449` | `+0.5954` | `+0.6600` | `0.0905` | `3/4` |
 | `system_pb_fsm_single_t0p7_2048` | `+0.4292` | `+0.6134` | `+0.6545` | `0.0975` | **`4/4`** |
-| **`system_wiener_native_len_2048`** (no floor, 0 fit) | **`+0.4858`** | `+0.6372` | **`+0.6932`** | `0.0906` | **`4/4` (`+0.1048`)** |
+| `system_wiener_native_len_2048` (no floor, 0 fit) | `+0.4858` | `+0.6372` | `+0.6932` | `0.0906` | **`4/4` (`+0.1048`)** |
 | `system_wiener_floor550_2048` (0 fit) | `+0.4892` | `+0.6324` | `+0.6874` | `0.0923` | **`4/4` (`+0.1081`)** |
-| **`system_wiener_floor550_biokd_2048`** (0 fit, fixed $\alpha=0.20$) | **`+0.4981`** | **`+0.7067`** | `+0.6874` | `0.0921` | **`4/4` (`+0.1171`)** |
+| `system_wiener_floor550_biokd_2048` (0 fit, fixed $\alpha=0.20$) | `+0.4981` | `+0.7067` | `+0.6874` | `0.0921` | **`4/4` (`+0.1171`)** |
+| `sign_clamped_floor550_biokd_2048` (`clamp_residual_sign=True`) | `+0.5021` | `+0.7104` | `+0.6912` | `0.0918` | **`4/4` (`+0.1211`)** |
+| **`sign_clamped_native_biokd_2048`** (`clamp=True, floor=None`, 0 fit) | **`+0.5052`** | **`+0.7274`** | **`+0.7022`** | **`0.0898`** | **`4/4` (`+0.1242`)** |
+
+### 2b. Fast Zero-Generation Logit Readout & Latent Fusion (`K562 unseen_ctx_pert`, Full `N=430`, Strictly Zero K562 Leakage)
+
+Evaluated across **all `430` held-out K562 test perturbations** (`6,642` PIE genes), using strictly `(HepG2, Jurkat, RPE1)` training/validation splits (`N_train=2,603`, `N_val=290`, zero K562 statistics or checkpoints read):
+
+| Method (`N=430` K562 Held-Out, `6,642` Genes) | Pearson Δ | Paired Δ vs Poly2-Bio `[95% CI]` | DEG50 | DEG50 (Excl. Target) | RMSE | Notes |
+|---|---:|---|---:|---:|---:|---|
+| `ms_other + biokd` (0 LLM, 0 Bio) | `+0.1956` | `-0.0702 [-0.0799, -0.0605]` | `+0.3943` | `+0.2736` | `0.0688` | Cross-context mean shift |
+| `Frozen 0gen_sp + biokd` (`s=0.015`, **0 PIE training**) | `+0.2344` | `-0.0313 [-0.0393, -0.0234]` | `+0.4376` | `+0.3282` | `0.0694` | `~0.52s/pert` (`+0.2376` on `6,083` common) |
+| `QLoRA 0gen + biokd` (`4-bit`, 240 steps, `s=0.0154`) | `+0.2346` | `-0.0311 [-0.0391, -0.0233]` | `+0.4385` | `+0.3294` | `0.0694` | `val(290)` `+0.3701 -> +0.3710`; `11.1 GiB` VRAM |
+| `res_poly2_bio` (ESM2 + STRING + DepMap) | `+0.2657` | `—` | `+0.5354` | `+0.4246` | **`0.0647`** | Strong non-LLM biological prior baseline |
+| `res_poly2_fused_cg+bio` (`h_pert+h_target` + Bio) | `+0.2705` | `+0.0048 [+0.0013, +0.0083]` | `+0.5463` | `+0.4421` | `0.0656` | Latent CellGemma embeddings add signal over Bio |
+| **`val_sel_cg+bio+0gen`** (`w0=0.5` tuned on `val=290`) | **`+0.2836`** | **`+0.0179 [+0.0138, +0.0221]`** | **`+0.5587–+0.5590`** | **`+0.4583–+0.4585`** | `0.0658–0.0659` | Combines latent embeddings + `0gen` contrastive logits |
 
 ### 3. Cross-Cell Generalization & Zero-Shot `K562 → HepG2 / Jurkat / RPE1` Transfer (`N=12`, `max_new_tokens=512`)
 
@@ -116,9 +135,24 @@ res = engine.predict_wiener(
     k=4,
     max_new_tokens=512,
     effective_len_floor=550,
+    clamp_residual_sign=True,
     knockdown_remaining_fraction=0.20,  # set None for small molecules / cytokines
 )
 print(res.prediction.reconstruction.predicted_lfc[:10])
+
+# Sub-second zero-generation contrastive logit readout (15-300x faster than decoding):
+fast_pred = engine.predict_zero_gen_logits(
+    ctrl,
+    GeneticPerturbation("AQR", mode="knockdown"),
+    knockdown_remaining_fraction=0.20,
+)
+# Or greedy 64-token FSM prefix + dense contrastive tail:
+hybrid_pred = engine.predict_prefix_hybrid(
+    ctrl,
+    GeneticPerturbation("AQR", mode="knockdown"),
+    prefix_tokens=64,
+    knockdown_remaining_fraction=0.20,
+)
 ```
 
 Reproduce benchmarks:
