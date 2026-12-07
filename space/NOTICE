@@ -1,0 +1,8 @@
+This directory (`space/`) bundles Google DeepMind's CellGemma Perturbation Studio
+Space (`https://huggingface.co/spaces/google/cellgemma`), licensed under the
+Apache License, Version 2.0.
+
+Modifications in `cellgemma-plus`:
+- `engine.py`: Optional `CELLPUTER_ADAPTER` environment hook to apply a
+  pure-Linear Cellputer weight-programmed patch (`TimeLordRaps/cellputer-v1` or
+  local path) in memory after loading `google/cellgemma-e4b`.

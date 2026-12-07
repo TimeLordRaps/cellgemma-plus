@@ -9,6 +9,9 @@ Upstream model & benchmark attributions:
 - google/cellgemma-e4b (Apache-2.0): Stage-1 prompt formatting, Stage-2
   ExpressionDecoder architecture, and dataset decoder weights are loaded from
   user-supplied or Hugging Face google/cellgemma-e4b checkpoints.
+- google/cellgemma Space (Apache-2.0): The `space/` directory bundles Google
+  DeepMind's CellGemma Perturbation Studio Gradio Space for local execution,
+  with an optional `CELLPUTER_ADAPTER` hook in `space/engine.py`.
 - arcinstitute/PIE_replogle_nadig_essential and arcinstitute/PIE_splits:
   External public Perturb-seq benchmark datasets supported by the reproduction
   script (downloaded separately by the user).

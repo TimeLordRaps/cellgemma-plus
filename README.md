@@ -214,6 +214,22 @@ See [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md) (Section 6.
 
 ---
 
+## Local Hugging Face Space (`space/`, Apache-2.0)
+
+For convenience, `cellgemma-plus` ships Google DeepMind's Apache-2.0 [`google/cellgemma`](https://huggingface.co/spaces/google/cellgemma) Perturbation Studio Space under [`space/`](space/) (see [`space/NOTICE`](space/NOTICE)) so you can run the interactive Gradio UI locally with zero extra cloning:
+
+```bash
+pip install -e ".[hf,space]"
+
+# Run stock google/cellgemma-e4b Space locally on http://127.0.0.1:7860
+python scripts/launch_space.py
+
+# Or run the Space with the Cellputer weight-programmed adapter active:
+python scripts/launch_space.py --cellputer TimeLordRaps/cellputer-v1
+```
+
+---
+
 ## License
 
 Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

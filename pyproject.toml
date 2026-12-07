@@ -38,6 +38,13 @@ hf = [
   "huggingface_hub>=0.24",
   "accelerate>=0.30",
 ]
+space = [
+  "gradio>=6.28.0",
+  "rdkit>=2024.3.1",
+  "pydantic>=2.10.0",
+  "fastapi>=0.115.0",
+  "uvicorn>=0.34.0",
+]
 verifier = [
   "verifier-standard>=1.0.0",
 ]
