@@ -350,6 +350,9 @@ footer {
 .toast-wrap {
   z-index: 9999 !important;
 }
+#cg-gpu-req, #cg-gpu-out, #cg-gpu-btn, #cg-gpu-cancel {
+  display: none !important;
+}
 """
 
 SHELL_JS = """
@@ -371,12 +374,20 @@ SHELL_JS = """
 
 
 def create_demo() -> gr.Blocks:
-    with gr.Blocks(
-        title="CellGemma · Single-Cell Perturbation Studio",
-        fill_height=True,
-        fill_width=True,
-        analytics_enabled=False,
-    ) as demo:
+    _blocks_params = inspect.signature(gr.Blocks.__init__).parameters
+    _blocks_kw = {
+        k: v
+        for k, v in {
+            "title": "CellGemma · Single-Cell Perturbation Studio",
+            "fill_height": True,
+            "fill_width": True,
+            "analytics_enabled": False,
+            "css": SHELL_CSS,
+            "js": SHELL_JS,
+        }.items()
+        if k in _blocks_params
+    }
+    with gr.Blocks(**_blocks_kw) as demo:
         _html_params = inspect.signature(gr.HTML.__init__).parameters
         _html_kw = {
             k: v
