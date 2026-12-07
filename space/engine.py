@@ -440,6 +440,7 @@ class CellGemmaEngine:
         self.gene_to_idx_by_ds: dict[str, dict[str, int]] = {}
         self._pseudobulk_by_ds: dict[str, np.ndarray] = {}
         self._fsm_masks_by_ds: dict[str, Any] = {}
+        self._fsm_gpu_cache: dict[tuple[str, str], dict[str, torch.Tensor]] = {}
         self._adapter_patch: dict[str, torch.Tensor] | None = None
         self._adapter_active: bool = False
 
@@ -666,13 +667,14 @@ class CellGemmaEngine:
 
     def _get_fsm_masks(self, dataset: str) -> Any:
         if dataset not in self._fsm_masks_by_ds:
-            assert self._tokenizer is not None
+            assert self._tokenizer is not None and self._model is not None
             from cellgemma_plus.fsm import compile_residual_mask_set
 
+            vocab_sz = int(self._model.get_output_embeddings().weight.shape[0])
             self._fsm_masks_by_ds[dataset] = compile_residual_mask_set(
                 self._tokenizer,
                 self.genes_by_ds[dataset],
-                device=self.device,
+                logits_vocab_size=vocab_sz,
             )
         return self._fsm_masks_by_ds[dataset]
 
@@ -1074,7 +1076,13 @@ class CellGemmaEngine:
 
                 fsm_masks = self._get_fsm_masks(dataset)
                 gen_kwargs["logits_processor"] = [
-                    ConstrainedStepProcessor(fsm_masks, batch_size=1, prompt_len=prompt_tok_len)
+                    ConstrainedStepProcessor(
+                        prompt_len=prompt_tok_len,
+                        tokenizer=self._tokenizer,
+                        apply_constraint=True,
+                        compiled=fsm_masks,
+                        gpu_static_cache=self._fsm_gpu_cache,
+                    )
                 ]
             if temp_val > 0.01:
                 gen_kwargs["temperature"] = temp_val
