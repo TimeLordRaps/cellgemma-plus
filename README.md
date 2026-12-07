@@ -1,8 +1,10 @@
 # cellgemma-plus
 
-**O(1) grammar-constrained decoding, pseudobulk conditioning, Empirical-Bayes Wiener SNR shrinkage, and biophysical CRISPRi priors for `google/cellgemma-e4b`.**
+**O(1) grammar-constrained decoding, pseudobulk conditioning, Empirical-Bayes Wiener SNR shrinkage, biophysical CRISPRi priors, and Cellputer weight-programmed dynamical cell simulation for `google/cellgemma-e4b`.**
 
-**Technical Paper (ML-first, zero wet-lab background assumed):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
+* **Cellputer Paper (Weight-Programmed Dynamical Cell Simulation):** [`paper/cellputer_paper.md`](paper/cellputer_paper.md)
+* **CellGemma-Plus Paper (Inference, Wiener SNR & Biophysics):** [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md)
+* **Private Adapter Repo (Hugging Face Hub):** `TimeLordRaps/cellputer-v1` (`21.02 MB` pure-Linear patch; `google/cellgemma-e4b` stays unmodified on disk)
 
 > **Disclaimer:** `cellgemma-plus` is an independent open-source inference and calibration wrapper designed for Google DeepMind's Apache-2.0 [`google/cellgemma-e4b`](https://huggingface.co/google/cellgemma-e4b) model. It is not affiliated with, maintained by, or endorsed by Google DeepMind. This software is for computational research only and is not validated for clinical diagnosis or treatment selection.
 
@@ -184,6 +186,46 @@ biokd_svg = render_biophysical_curve_svg(data["k562_targets_biokd"], alpha=0.20,
 
 ---
 
+## Cellputer: In-Weights Dynamical Cell Simulator (`TimeLordRaps/cellputer-v1`)
+
+**Cellputer** compiles a zero-SGD, 5-step contractive Neumann Gene Regulatory Network (GRN) simulator directly into `google/cellgemma-e4b`'s linear layers (`Layers 23, 35, 36–41`) without touching `kv=0` contrastive retrieval heads or embedding tables, then factorizes the deltas into a **`21.02 MB`** pure-Linear patch (`TimeLordRaps/cellputer-v1`):
+
+| Model (`0 SGD`, Full `K562 unseen_ctx_pert`, `N=430`, `6,642` genes) | Pearson Δ | Δ vs Frozen `[95% CI]` | DEG50 | DEG50 (Excl. Target) | RMSE |
+|---|---:|---|---:|---:|---:|
+| `Frozen 0gen + biokd` | `+0.2344` | `—` | `+0.4376` | `+0.3282` | `0.0694` |
+| **`Cellputer-Core`** (`100% CellGemma-internal`) | **`+0.2372`** | **`+0.0027 [+0.0020, +0.0035]`** | **`+0.4414`** | **`+0.3323`** | **`0.0691`** |
+| **`Cellputer-ROM+`** (`+ ESM2 + STRING`, 0 DepMap) | **`+0.2373`** | **`+0.0029 [+0.0022, +0.0036]`** | **`+0.4419`** | **`+0.3328`** | **`0.0691`** |
+
+```python
+import torch
+from transformers import AutoModelForCausalLM
+from cellgemma_plus import apply_cellputer_patch
+
+model = AutoModelForCausalLM.from_pretrained(
+    "google/cellgemma-e4b",
+    dtype=torch.bfloat16,
+    low_cpu_mem_usage=True,
+).to("cuda").eval()
+
+# Downloads & applies TimeLordRaps/cellputer-v1 (or pass a local directory path)
+apply_cellputer_patch(model, "TimeLordRaps/cellputer-v1")
+```
+
+See [`paper/cellputer_paper.md`](paper/cellputer_paper.md) for the full mechanistic derivation, Gate 1 hardware telemetry, Gate 2 bootstrap CIs, and Gate 3 reload parity (`0.999779` across 32 K562 prompts).
+
+---
+
 ## License
 
 Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+## Citation
+
+```bibtex
+@software{roost2026cellgemmaplus,
+  author       = {Tyler Roost},
+  title        = {cellgemma-plus and Cellputer: Constrained Decoding, Empirical-Bayes Shrinkage, and Weight-Programmed Dynamical Cell Simulation for CellGemma-E4B},
+  year         = {2026},
+  url          = {https://github.com/TimeLordRaps/cellgemma-plus}
+}
+```
