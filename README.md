@@ -8,7 +8,7 @@
 
 <h3>Zero-SGD Inference-Time Invariants &amp; Weight-Programmed Dynamical Cell Simulation for <code>google/cellgemma-e4b</code></h3>
 
-[![Technical Paper](https://img.shields.io/badge/Paper-CellGemma%2B-2563eb?logo=readthedocs&logoColor=white)](paper/cellgemma_plus_paper.md)
+[![Technical Paper (PDF)](https://img.shields.io/badge/Paper%20(PDF)-CellGemma%2B-2563eb?logo=readthedocs&logoColor=white)](paper/cellgemma_plus.pdf)
 [![Hugging Face Adapter](https://img.shields.io/badge/HuggingFace-TimeLordRaps%2Fcellgemma--plus-ffd21e?logo=huggingface&logoColor=black)](https://huggingface.co/TimeLordRaps/cellgemma-plus)
 [![Live Space](https://img.shields.io/badge/Space-CellGemma%2B%20Studio-0ea5e9?logo=huggingface&logoColor=white)](https://huggingface.co/spaces/TimeLordRaps/cellgemma-plus)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-10b981.svg)](LICENSE)

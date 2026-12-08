@@ -115,7 +115,7 @@ Instead, Perturb-seq benchmarks evaluate **differential expression** (here refer
 
 $$\Delta^{\text{true}}_p = x^{\text{pert}}_p - x^{\text{ctrl}}, \qquad \hat{\Delta}_p = \hat{x}^{\text{pert}}_p - x^{\text{ctrl}}$$
 
-Yet there is a *second* baseline trap well known in Perturb-seq literature: **the mean-shift baseline**. When you knock down *any* essential gene in K562 cells, cells slow down proliferation, stress pathways turn on, and ribosomal expression shifts in a shared generic direction regardless of which gene you knocked down! Let $\bar{\Delta}_{\text{global}}$ be the average response across all training perturbations (`decoders/<dataset>/mean_delta_global.json`). Even a dummy predictor that ignores the perturbation identity completely and predicts $\hat{\Delta}_p = \bar{\Delta}_{\text{global}}$ scores `+0.2810` Pearson across unseen K562 perturbations (`+0.3581` on top-50 moving genes)!
+Yet there is a *second* baseline trap well known in Perturb-seq literature: **the mean-shift baseline**. When you knock down *any* essential gene in K562 cells, cells slow down proliferation, stress pathways turn on, and ribosomal expression shifts in a shared generic direction regardless of which gene you knocked down! Let $\bar{\Delta}_{\text{global}}$ be the average response across all training perturbations (`decoders/<dataset>/mean_delta_global.json`). Even a dummy predictor that ignores the perturbation identity completely and predicts `Δ_p = mean_delta_global` scores `+0.2810` Pearson across unseen K562 perturbations (`+0.3581` on top-50 moving genes)!
 
 Consequently, **`CellGemma` is formulated to predict only the *residual* departure $\Delta^{\text{res}}_p$ from the global mean shift**:
 
