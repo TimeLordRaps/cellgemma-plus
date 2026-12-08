@@ -38,7 +38,7 @@ from head_to_head_embedding_cell import compiled_responses, score
 
 PANEL_SIZE = 400
 MAX_NEW_TOKENS = 512
-MAX_KNOCKDOWNS = 40  # bound the GPU leg; cache makes reruns resumable
+MAX_KNOCKDOWNS = 138  # all measured panel knockdowns; cache makes reruns resumable
 
 
 def load_measured() -> tuple[dict[str, np.ndarray], dict[str, int]]:
