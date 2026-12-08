@@ -49,6 +49,34 @@ We answer both parts affirmatively. First, two regulator-free probes show that \
 On measured K562 CRISPRi knockdowns, the compiled embedding cell predicts held-out perturbation deltas at mean Pearson $r = +0.599$ ($69$ knockdowns, hyperparameters selected on a disjoint fit half), versus $+0.239$ for the decoder's own \texttt{mean\_delta\_global} baseline. In a fair same-split head-to-head --- identical knockdowns, identical gene coordinates, stock \texttt{CellGemma} run with its shipped recipe --- the compiled cell scores $+0.578$ against stock \texttt{CellGemma}'s $+0.352$ and the mean shift's $+0.254$ (all $138$ measured panel knockdowns, $354$ genes). We then subject the result to the controls a skeptical reviewer would demand. Scoring \emph{excluding the knocked-down target itself} --- the coordinate every method gets right by construction --- the unsigned operator's downstream signal is small ($+0.04$--$+0.09$) but real: norm-matched random Gaussian embeddings and shuffled gene labels score $\approx 0$ under identical conditions. Signing edges by the first principal component of the embedding cloud (an activator/repressor axis read from the weights, not from curated data) raises target-excluded correlation to $+0.167$ on K562 and transfers to HepG2 ($+0.122$), Jurkat ($+0.145$), and RPE1 ($+0.045$), while both controls remain at zero. Top embedding neighbours recover known gene families at $6\times$ the panel base rate ($39\%$ vs.\ $6\%$). The operator is derived from the checkpoint's embeddings only: no gradient updates, no curated regulon signs, and no measured deltas at construction time. This is, to our knowledge, the first demonstration that a released single-cell foundation model's weights can be reprogrammed into an exact, externally validated cell simulator.
 \end{abstract}
 
+\section{Preliminaries}
+\label{sec:prelim}
+This section defines the biology and machine-learning terms the rest of the paper relies on. Readers from either field can skip the part they already know.
+
+\subsection{Biology}
+\textbf{Gene expression and the transcriptome.} Each gene in a cell is transcribed into messenger RNA, and the amount present is its \emph{expression}. A cell's \emph{transcriptome} is the full vector of these amounts, one per gene, typically about $20{,}000$ protein-coding genes. For machine learning readers: this is a high-dimensional count vector per cell, and a single-cell RNA-seq experiment gives one such vector per cell.
+
+\textbf{Perturbation screens.} A \emph{perturbation} is a deliberate intervention on a cell. In CRISPR interference (CRISPRi), a guide RNA recruits a protein that silences the transcription of one chosen gene, a \emph{knockdown}. Pooling many guides into one experiment is a \emph{Perturb-seq} screen (Replogle et al., 2022; the datasets here are the CRISPRi essential-gene screens of \cite{replogle} in K562 and RPE1 and of \cite{nadig} in HepG2 and Jurkat, packaged as the PIE benchmark \cite{pie}): each cell carries one guide, so each cell reveals the consequence of silencing one gene. Because the intervention is known and the outcome is measured, a Perturb-seq screen is a labelled dataset of (intervention, response) pairs.
+
+\textbf{Pseudobulk.} Individual cells are noisy and sparse: most genes read zero in most cells. A \emph{pseudobulk} profile averages many cells of the same condition into one vector, which removes most of this noise. Averaging is the reason the datasets used here are reliable at the gene level.
+
+\textbf{Log fold change and the response vector.} We score the \emph{differential profile} $\Delta_p = x^{\mathrm{pert}}_p - x^{\mathrm{ctrl}}$, the difference between the perturbed and control pseudobulk expression. Expression is usually compared on a log scale (here $\log(1 + \text{counts per }10{,}000)$), so that a change of one unit reflects a constant proportional change rather than a constant absolute one. This is why $\Delta_p$ is called a \emph{log-fold change} in the tables.
+
+\textbf{Target gene and downstream genes.} When gene $p$ is knocked down, $p$ itself is the \emph{target}, and every other gene whose expression moves is \emph{downstream}. The target is always silenced by construction, so a prediction that only says ``the target went down'' is trivially correct. The scientifically meaningful question is which \emph{other} genes respond.
+
+\subsection{Machine learning}
+\textbf{Autoregressive generation.} A language model produces output one token at a time, each conditioned on the tokens before it. CellGemma uses this to emit a ranked list of gene symbols, with a sign for up or down. This is the ``generative'' pathway we compare against.
+
+\textbf{Fixed point.} A fixed point of a map $f$ is a state $\psi^\ast$ with $f(\psi^\ast) = \psi^\ast$. Repeatedly applying $f$ from almost any starting state converges to it, provided $f$ is a contraction (defined next). A fixed point is a stable steady state of a dynamical system.
+
+\textbf{Contraction and spectral norm.} A linear map $A$ is a contraction when repeated application shrinks differences between states. Its strength is measured by the \emph{spectral norm} $\lVert A \rVert_2$, the largest factor by which $A$ can stretch a vector. If $\lVert A \rVert_2 < 1$, the map is a contraction, and the fixed point is unique and reached geometrically fast. Here we use the cap $\lVert A \rVert_2 \le 0.8$, so the influence of any perturbation decays by at least a factor of $0.8$ per step.
+
+\textbf{Pearson correlation.} The Pearson correlation $r$ between predicted and measured vectors measures how well their \emph{shapes} agree, invariant to overall scale and offset. A value near $1$ means the predicted profile moves in the same direction and by the same relative amount across genes; a value near $0$ means no shared structure.
+
+\textbf{Target-excluded correlation.} Because the target gene is always silenced, including it inflates $r$ for every method. We therefore recompute $r$ with the target coordinate removed. This is the central metric of the paper, and Section~\ref{sec:controls} shows why the inflated version is misleading.
+
+\textbf{Negative controls.} A \emph{negative control} is an input that should produce no real signal. If a method scores well on a control, its score is an artifact of the pipeline rather than evidence. We use random Gaussian embeddings and shuffled gene labels as controls.
+
 \section{Introduction}
 A perturbation screen pairs an intervention with the resulting change in expression. For CRISPRi, the intervention reduces transcription of a chosen gene; the useful prediction is the differential profile
 \[
@@ -85,11 +113,19 @@ Our contributions are:
 
 \section{Background: the exact-compilation contract}
 \label{sec:contract}
+\textbf{The idea in plain terms.} A transformer is usually trained: its weights are adjusted by gradient descent until it produces good outputs, and nothing guarantees what it computes internally. \emph{Compilation} is the opposite. We start from a simulator we fully understand, write it down as explicit equations, and then solve for transformer weights that reproduce those equations. The network does not learn the dynamics; it is set up to execute them. A useful analogy is a compiler for a programming language: the source program (here, the NumPy equations) is the specification, and the compiled binary (here, the transformer block) is accepted only if it behaves identically on test inputs.
+
+This matters for the claim in the paper. If the network is trained, a good result could come from many unknown internal mechanisms. If it is compiled and certified, then any biological result is a property of the \emph{operator} we wrote down, not of an opaque fit, and the only remaining question is whether the operator is biologically right.
+
 The simulator is defined outside the network. A \texttt{ReferenceCell} holds a square operator $A \in \mathbb{R}^{n \times n}$ and a readout $R$; its step is
 \[
 \psi_{t+1} = u_0 + A\psi_t, \qquad \hat y = R\psi .
 \]
 The constructor is fail-closed on the operator itself: it rejects any $A$ with spectral norm $\lVert A \rVert_2 \ge 1$ at construction time, so a non-contractive operator cannot exist inside the system long enough to be compiled, let alone scored. Admissible operators are contractions with a unique fixed point $\psi^\ast = (I-A)^{-1}u_0$. Richer references (bilinear Hill interactions, first-order mass-action consumption) exist in the same framework, but the linear contract is the one used here.
+
+\textbf{Why a contraction.} A biological cell is a stable system: a perturbation to one gene produces a response that settles, rather than growing without bound. A contraction encodes that stability directly. It also gives a clean target for the simulator, because the fixed point $\psi^\ast$ is a steady state with a closed-form value $(I-A)^{-1}u_0$. That lets us compute the predicted response exactly rather than running a dynamical simulation to an unknown endpoint.
+
+\textbf{Why a fixed point rather than a finite run.} Measured Perturb-seq profiles are snapshots of cells at steady state, not time courses, so the comparable quantity is the steady-state response. We therefore compare fixed points. The $100$ compiled steps are a numerical device to reach that steady state; because the contraction shrinks the remaining error by a factor of at least $0.8$ per step, after $100$ steps the residual is about $0.8^{100} \approx 2\times10^{-10}$, far below the measurement noise.
 
 Compilation turns one step into one pre-norm GeGLU transformer block. The block concatenates state and shock, applies RMSNorm, a gated MLP, and a residual add. Three algebraic cancellations make the block \emph{exact} rather than approximate:
 \begin{itemize}
@@ -118,6 +154,14 @@ The embedding prior agrees in sign on $6/6$ scored pairs (correlation $0.984$); 
 \section{The CellSim operator}
 \label{sec:operator}
 The operator is built from embedding geometry only. No DoRothEA signs, no measured deltas, and no gradient updates enter its construction.
+
+\textbf{What an embedding is, and why it can carry biology.} A token embedding is the vector the language model stores for each vocabulary item; CellGemma has one for each gene symbol. Training shapes these vectors so that tokens used in similar contexts end up close together. Genes that co-occur in the training text and in the single-cell data (for example, members of the same complex) tend to be embedded nearby. We therefore treat the cosine similarity between two gene embeddings as a rough estimate of how strongly the two genes are related. The question the paper asks is whether that estimate is good enough to predict measured responses, and Section~\ref{sec:probes} gives the first evidence that it is.
+
+\textbf{Why cosine similarity, and why subtract a baseline.} Cosine similarity measures the angle between two vectors, ignoring their length, which is the right invariance for a relatedness score. But in this embedding space almost all pairs share a large common component, so every raw similarity sits near a high offset. Subtracting the median pairwise similarity $b$ removes that shared offset, so that only pairs more related than typical receive a positive weight.
+
+\textbf{Why keep only $k$ neighbours and only positive weights.} A dense operator connects every gene to every other, which is hard to interpret and lets noise accumulate. Keeping the $k$ strongest neighbours per gene gives a sparse, interpretable graph. Discarding negative weights is a deliberate limitation: an unsigned operator cannot represent repression, which is the main reason the signed variant of Section~\ref{sec:controls} exists.
+
+\textbf{Why decay and gain.} The decay $d$ sets how quickly a perturbation fades, and the gain $g$ sets how strongly genes influence one another. Both were chosen so that the spectral cap binds at a value that keeps the contraction condition with margin. The operator-family sweep (74 variants on K562) found that the shipped configuration (raw cosine, PC1 sign, dense, decay $0.45$) is the top scorer. The decay value itself is not sharply selected: decay $0.2$ scores $+0.1448$, against $+0.1455$ for $0.45$, a difference well inside noise. The shipped decay was therefore not tuned to a sharp optimum, and the held-out results of Section~\ref{sec:heldout} are the appropriate test of the choice.
 
 \textbf{Panel.} The $400$ highest-expressed genes in K562 control means from the PIE Replogle preprocessing. Of these, $383$ tokenize atomically (single token, not UNK) in the \texttt{CellGemma} vocabulary and are retained; the remaining $17$ (largely mitochondrial and multi-token symbols) are dropped. Panel selection uses control expression only, never perturbation outcomes.
 
@@ -269,7 +313,9 @@ GPU runs require a CUDA-capable Python (the default system Python is CPU-only to
 
 \bibitem{dorothea} Garcia-Alonso, L. et al. Benchmark and integration of resources for the estimation of human transcription factor activities. \emph{Genome Research} 29(8), 2019. DoRothEA curated regulons used for the probes (Section~\ref{sec:probes}) and the prior race (Section~\ref{sec:race}) --- validation only, never operator construction.
 
-\bibitem{pie} \emph{PIE: Perturbation Inference Engine} benchmark preprocessing (Replogle-derived deltas and control means). Local preprocessing under \texttt{benchmarks/pie\_replogle/preprocessed}; see the repository \texttt{CONTRIBUTING.md} for provenance.
+\bibitem{nadig} Nadig, A. et al. CRISPRi Perturb-seq screens in HepG2 and Jurkat cells. 2025. Cited through the PIE benchmark card; full venue details to be confirmed before submission.
+
+\bibitem{pie} Arc Institute. \emph{PIE: Replogle-Nadig essential Perturb-seq} benchmark. Hugging Face dataset card and GitHub repository (\url{https://github.com/ArcInstitute/pie}), built from the CRISPRi essential-gene screens of Replogle et al.\ (2022) in K562 and RPE1 and of Nadig et al.\ (2025) in HepG2 and Jurkat. The preprocessed deltas and control means used here are taken from this benchmark.
 
 \bibitem{gemma} Gemma Team, Google DeepMind. \emph{Gemma 3 technical report}. 2025. Architecture underlying \texttt{cellgemma-e4b} (pre-norm GeGLU blocks, RMSNorm), whose algebraic structure the exact-compilation contract exploits (Section~\ref{sec:contract}).
 
