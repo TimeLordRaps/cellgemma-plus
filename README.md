@@ -44,7 +44,7 @@ If you know PyTorch and LLMs but zero biology, here is the entire problem setup:
 
 ## Highlights
 
-Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nadig_essential`) and chemical (`PIE_tahoe`) perturbation screens reveals four inference-time failure modes (`cell_idx=0` dropout, unconstrained loops + NumPy rank-overwrite bugs, `BatchNorm1d` truncation skew, and `9/14` wrong-sign target predictions) that caused stock `CellGemma` to trail the zero-LLM `mean_shift_baseline` under the recipe that shipped with the weights. **Note:** Google subsequently updated the model card (revision `6212145`) to document the intended pseudobulk input pipeline (pseudobulk raw counts → protein-coding subset → library-size normalization → `log1p`), which addresses the `cell_idx=0` defect; the other three modes are unaffected by that documentation. **CellGemma+** fixes this with **zero gradient updates (`0 SGD`)**:
+Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nadig_essential`) and chemical (`PIE_tahoe`) perturbation screens reveals inference-time failure modes (unconstrained loops, NumPy last-write-wins overwrite of repeated genes, decoder count skew from truncation, and `9/14` wrong-sign target predictions) that made `CellGemma` trail the zero-LLM `mean_shift_baseline` **under our 512- and 2048-token generation caps**. **Caveat:** the model card recommends `max_new_tokens=8192`, which we did not run, so these results do not show that the card's recommended configuration trails the mean shift. The card's guidance also says to pseudobulk the baseline (pseudobulk raw counts → protein-coding subset → library-size normalization → `log1p`), while its example code defaults to a single control cell (`cell_idx=0`); we follow the guidance. The grammar mask, shrinkage, and target prior below are additions of this work, since the card describes plain sampling. **CellGemma+** uses **zero gradient updates (`0 SGD`)**:
 
 - **Pillar I — Inference-Time Invariants (`0` Weight Edits, Primary Generative Engine):**
   - **Pseudobulk Conditioning (`build_pseudobulk_control`):** Replaces `cell_idx=0` dropout (`r = 0.9273`) with 100-cell pseudobulk averages (`r = 0.9971`) and transfers cleanly to external control matrices (`HepG2`, `Jurkat`, `RPE1`, `CVCL_0023`). This now matches the vendor's documented preprocessing specification (arithmetic mean of per-cell `log1p` profiles, which is not identical to `log1p` of raw-count averages).
@@ -82,7 +82,7 @@ flowchart LR
 | **Cross-Cell Transfer (`HepG2`/`Jurkat`/`RPE1`, `N=12`)** | `512` tok, `K562 → Target` | `k562_fit_zeroshot_biokd` | **`+0.3901`** vs. `+0.3469` pb raw | **`+0.0432 [+0.0253, +0.0665]`** | **`12/12` (`100%`)** |
 | **Full `K562` Pillar II (`N=430`, `6,642` genes)** | `0-gen` single pass, **0 SGD** | `CellGemma+-ROM+` | **`+0.2373`** vs. `+0.2344` frozen | **`+0.0029 [+0.0022, +0.0036]`** | `Stage 1–4 > M41-ONLY` |
 
-See [`paper/cellsim.tex`](paper/cellsim.tex) for the CellSim paper: the in-weights embedding cell simulator (operator extracted from frozen embedding geometry, compiled exactly, trace-gated at $\sim\!10^{-7}$), held-out validation ($+0.599$ vs.\ $+0.239$ mean shift), and the fair same-split head-to-head vs.\ stock CellGemma ($+0.574$ vs.\ $+0.331$).
+The repository has two papers. [`paper/cellgemma_plus.tex`](paper/cellgemma_plus.tex) is the CellGemma+ paper: inference-time constraints and a compiled adapter, with the tables above. [`paper/cellsim.tex`](paper/cellsim.tex) is the CellSim paper: an in-weights embedding cell simulator (operator extracted from frozen embedding geometry, compiled exactly, trace-gated at about 1e-7), held-out validation (+0.599 vs +0.239 mean shift), and a same-split head-to-head on all 138 knockdowns against stock CellGemma capped at 512 tokens (+0.578 vs +0.352).
 
 ---
 
@@ -155,6 +155,7 @@ cellgemma-plus-ui   # Offline observatory with sample_benchmark.json (no GPU nee
 
 ```text
 cellgemma-plus/
+├── paper/cellgemma_plus.tex              # CellGemma+ paper: inference-time constraints + adapter
 ├── paper/cellsim.tex                     # CellSim paper: in-weights embedding cell simulator
 ├── src/cellgemma_plus/                   # Core package (FSM, Wiener, BioKD, calibration, adapter, viz)
 ├── space/                                # Bundled Apache-2.0 Gradio Studio with CellGemma+ toggle
