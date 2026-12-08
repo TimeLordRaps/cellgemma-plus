@@ -1,0 +1,104 @@
+\documentclass[border=6pt]{standalone}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,shapes.geometric}
+\usepackage{amsmath,amssymb}
+\usepackage{xcolor}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+
+\definecolor{baseblue}{HTML}{1D4ED8}
+\definecolor{basebg}{HTML}{EFF6FF}
+\definecolor{simteal}{HTML}{0F766E}
+\definecolor{simbg}{HTML}{F0FDF9}
+\definecolor{gateamber}{HTML}{B45309}
+\definecolor{gatebg}{HTML}{FFFBEB}
+\definecolor{ink}{HTML}{111827}
+\definecolor{muted}{HTML}{6B7280}
+
+\tikzset{
+  box/.style={draw, rounded corners=3pt, line width=0.7pt, align=center, font=\small, text=ink},
+  basebox/.style={box, fill=basebg, draw=baseblue},
+  simbox/.style={box, fill=simbg, draw=simteal},
+  gatebox/.style={box, fill=gatebg, draw=gateamber},
+  io/.style={box, fill=white, draw=ink},
+  arr/.style={-{Stealth[length=5pt]}, line width=0.8pt, draw=ink},
+  arrteal/.style={-{Stealth[length=5pt]}, line width=0.9pt, draw=simteal},
+  arramber/.style={-{Stealth[length=5pt]}, line width=0.9pt, draw=gateamber},
+  lab/.style={font=\scriptsize, text=muted, align=center},
+  labteal/.style={font=\scriptsize, text=simteal, align=center},
+  labamber/.style={font=\scriptsize, text=gateamber, align=center},
+}
+
+\begin{document}
+\begin{tikzpicture}[node distance=7mm and 10mm]
+
+% ---------- Title ----------
+\node[font=\large\bfseries, text=ink, anchor=west] (title) at (-9.5, 4.2)
+  {CellSim: an in-weights cell simulator compiled into CellGemma};
+\node[font=\small, text=muted, anchor=west] (subtitle) at (-9.5, 3.65)
+  {frozen \texttt{google/cellgemma-e4b} weights $\;\to\;$ embedding operator $A$ $\;\to\;$ exact block $\;\to\;$ measured biology};
+
+% ---------- Left: base CellGemma ----------
+\node[basebox, minimum width=34mm, minimum height=11mm] (embed)
+  {Token embeddings\\ \texttt{embed\_tokens} $(282240 \times 2560)$};
+\node[basebox, below=of embed, minimum width=34mm, minimum height=11mm] (layers)
+  {Transformer layers $0$--$41$\\ (frozen, untouched)};
+\node[basebox, below=of layers, minimum width=34mm, minimum height=11mm] (lmhead)
+  {LM head / decoder\\ signed-gene tokens};
+\draw[arr] (embed) -- (layers);
+\draw[arr] (layers) -- (lmhead);
+
+\node[lab, below=2mm of lmhead] (baselab) {stock generative pathway\\ (sampled text)};
+
+% extraction arrow from embeddings to operator
+\node[simbox, right=16mm of embed, minimum width=36mm, minimum height=13mm] (op)
+  {\textbf{Operator extraction}\\ $A = (1-d)I + gW$\\ cosine $-$ median baseline, top-$k$\\ $\lVert A\rVert_2 = 0.612 \le 0.8$ cap};
+\draw[arrteal] (embed.east) -- (op.west)
+  node[midway, above, labteal] {read out,\\ no training};
+
+% ---------- Middle: NumPy specification ----------
+\node[io, right=16mm of op, minimum width=34mm, minimum height=13mm] (numpy)
+  {\textbf{NumPy specification}\\ $\psi \leftarrow u_0 + A\psi$\\ $\psi^\ast = (I-A)^{-1}u_0$};
+\draw[arr] (op.east) -- (numpy.west);
+
+% ---------- Fail-closed gate ----------
+\node[gatebox, right=14mm of numpy, minimum width=36mm, minimum height=15mm] (gate)
+  {\textbf{Trace gate (fail-closed)}\\ replay random shocks\\ rel.\ err $<10^{-2}$, corr $>0.99$\\ observed $\sim\!10^{-7}$};
+\draw[arramber] (numpy.east) -- (gate.west)
+  node[midway, above, labamber] {certify or halt};
+
+% ---------- Right: compiled block ----------
+\node[simbox, right=14mm of gate, minimum width=38mm, minimum height=17mm] (block)
+  {\textbf{ExactTransitionBlock} $\times 100$\\ one block $=$ one update\\ RMSNorm $\times$ GeGLU $\times$ residual\\ three algebraic cancellations};
+\draw[arrteal] (gate.east) -- (block.west)
+  node[midway, above, labteal] {weights solved\\ from $A$};
+
+% ---------- Bottom: biology ----------
+\node[io, below=12mm of block, minimum width=38mm, minimum height=11mm] (kd)
+  {Knockdown shock $u_0$\\ target coordinate $=0$};
+\node[io, below=of kd, minimum width=38mm, minimum height=11mm] (delta)
+  {$\Delta = \psi^\ast_{\mathrm{KD}} - \psi^\ast_{\mathrm{ctrl}}$\\ vs measured PIE deltas};
+\draw[arr] (block.south) -- (kd.north);
+\draw[arr] (kd.south) -- (delta.north);
+
+\node[lab, left=4mm of delta, align=right] (scores)
+  {held-out $r=+0.599$\\ fair vs stock $+0.574$ vs $+0.331$};
+
+% ---------- Background panels ----------
+\begin{scope}[on background layer]
+  \node[fit=(embed)(layers)(lmhead)(baselab), draw=baseblue, dashed, rounded corners=5pt,
+        inner sep=4mm, fill=basebg!40] (basefit) {};
+  \node[font=\scriptsize\bfseries, text=baseblue] at (basefit.north west)
+    {\hspace{2mm}BASE CHECKPOINT (frozen)};
+  \node[fit=(op)(block)(kd)(delta), draw=simteal, dashed, rounded corners=5pt,
+        inner sep=4mm, fill=simbg!50] (simfit) {};
+  \node[font=\scriptsize\bfseries, text=simteal] at (simfit.north west)
+    {\hspace{2mm}CELLSIM (compiled in-weights)};
+\end{scope}
+
+% ---------- Footer ----------
+\node[lab, below=6mm of basefit.south west, anchor=north west] (foot)
+  {No gradient updates anywhere. The gate is fail-closed: an uncertified block produces no biological output.};
+
+\end{tikzpicture}
+\end{document}

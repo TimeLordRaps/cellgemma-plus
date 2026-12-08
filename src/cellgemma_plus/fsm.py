@@ -974,13 +974,31 @@ class CellGemmaPlusEngine:
             weight_bytes = 15_500_000_000
             if index_path.exists():
                 weight_bytes = int(json.loads(index_path.read_text(encoding="utf-8")).get("metadata", {}).get("total_size", weight_bytes))
-            if free_bytes >= weight_bytes + int(2.5 * 1024**3) and dtype_name in ("bfloat16", "float16"):
+            # The gate uses the full checkpoint size, but the model's tied
+            # output head dominates it (~2.9 GB); actual weights are smaller.
+            # Measure the real weight size so a nearly-free GPU is not needlessly offloaded.
+            actual_weight_bytes = weight_bytes
+            try:
+                from safetensors import safe_open
+                total = 0
+                for shard in sorted(self.model_dir.glob("*.safetensors")):
+                    with safe_open(str(shard), framework="pt") as f:
+                        for k in f.keys():
+                            t = f.get_tensor(k)
+                            total += t.numel() * t.element_size()
+                            del t
+                actual_weight_bytes = total
+            except Exception:
+                pass
+            if free_bytes >= actual_weight_bytes + int(2.5 * 1024**3) and dtype_name in ("bfloat16", "float16"):
                 self.model = AutoModelForCausalLM.from_pretrained(
                     str(self.model_dir),
                     dtype=torch_dtype,
                     low_cpu_mem_usage=True,
                     local_files_only=True,
-                ).to("cuda:0")
+                )
+                if self.model.device.type != "cuda":
+                    self.model = self.model.to("cuda:0")
                 self.device_strategy = f"cuda:0 (free_vram_mb={free_bytes // 1024**2})"
             else:
                 gpu_budget_gib = max(1, int(free_bytes // 1024**3) - 2)

@@ -8,8 +8,10 @@
 
 <h3>Zero-SGD Inference-Time Invariants &amp; Weight-Programmed Dynamical Cell Simulation for <code>google/cellgemma-e4b</code></h3>
 
-[![Technical Paper (PDF)](https://img.shields.io/badge/Paper%20(PDF)-CellGemma%2B-2563eb?logo=readthedocs&logoColor=white)](paper/cellgemma_plus.pdf)
+[![CI](https://github.com/TimeLordRaps/cellgemma-plus/actions/workflows/ci.yml/badge.svg)](https://github.com/TimeLordRaps/cellgemma-plus/actions/workflows/ci.yml)
+[![Technical Paper (PDF)](https://img.shields.io/badge/Paper%20(PDF)-CellSim-2563eb?logo=readthedocs&logoColor=white)](paper/cellsim.pdf)
 [![Hugging Face Adapter](https://img.shields.io/badge/HuggingFace-TimeLordRaps%2Fcellgemma--plus-ffd21e?logo=huggingface&logoColor=black)](https://huggingface.co/TimeLordRaps/cellgemma-plus)
+[![CellSim Model](https://img.shields.io/badge/Model-TimeLordRaps%2Fcellsim-0f766e?logo=huggingface&logoColor=white)](https://huggingface.co/TimeLordRaps/cellsim)
 [![Live Space](https://img.shields.io/badge/Space-CellGemma%2B%20Studio-0ea5e9?logo=huggingface&logoColor=white)](https://huggingface.co/spaces/TimeLordRaps/cellgemma-plus)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-10b981.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab?logo=python&logoColor=white)](pyproject.toml)
@@ -42,10 +44,10 @@ If you know PyTorch and LLMs but zero biology, here is the entire problem setup:
 
 ## Highlights
 
-Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nadig_essential`) and chemical (`PIE_tahoe`) perturbation screens reveals four inference-time failure modes (`cell_idx=0` dropout, unconstrained loops + NumPy rank-overwrite bugs, `BatchNorm1d` truncation skew, and `9/14` wrong-sign target predictions) that cause stock `CellGemma` to trail the zero-LLM `mean_shift_baseline`. **CellGemma+** fixes this with **zero gradient updates (`0 SGD`)**:
+Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nadig_essential`) and chemical (`PIE_tahoe`) perturbation screens reveals four inference-time failure modes (`cell_idx=0` dropout, unconstrained loops + NumPy rank-overwrite bugs, `BatchNorm1d` truncation skew, and `9/14` wrong-sign target predictions) that caused stock `CellGemma` to trail the zero-LLM `mean_shift_baseline` under the recipe that shipped with the weights. **Note:** Google subsequently updated the model card (revision `6212145`) to document the intended pseudobulk input pipeline (pseudobulk raw counts → protein-coding subset → library-size normalization → `log1p`), which addresses the `cell_idx=0` defect; the other three modes are unaffected by that documentation. **CellGemma+** fixes this with **zero gradient updates (`0 SGD`)**:
 
 - **Pillar I — Inference-Time Invariants (`0` Weight Edits, Primary Generative Engine):**
-  - **Pseudobulk Conditioning (`build_pseudobulk_control`):** Replaces `cell_idx=0` dropout (`r = 0.9273`) with 100-cell pseudobulk averages (`r = 0.9971`) and transfers cleanly to external control matrices (`HepG2`, `Jurkat`, `RPE1`, `CVCL_0023`).
+  - **Pseudobulk Conditioning (`build_pseudobulk_control`):** Replaces `cell_idx=0` dropout (`r = 0.9273`) with 100-cell pseudobulk averages (`r = 0.9971`) and transfers cleanly to external control matrices (`HepG2`, `Jurkat`, `RPE1`, `CVCL_0023`). This now matches the vendor's documented preprocessing specification (arithmetic mean of per-cell `log1p` profiles, which is not identical to `log1p` of raw-count averages).
   - **$O(1)$ GPU 5-State Grammar FSM (`ConstrainedStepProcessor`):** Eliminates duplicate genes, sign contradictions, out-of-panel tokens, and `2048`-token infinite loops at `-0.7%` net runtime overhead (`batch=4 × 512`).
   - **Empirical-Bayes Wiener SNR Shrinkage (`reconstruct_wiener_ensemble`):** Shrinks per-gene sampling variance across $K=4$ batched draws using `mu_i^2 / (mu_i^2 + tau * sigma_i^2 + eps)` with **zero fitted parameters**.
   - **Biophysical CRISPRi Mass-Action Prior (`compute_biophysical_kd_delta`):** Enforces $\Delta_{\text{target}} = \mathrm{clip}(\log(1 + \alpha(e^{x_0} - 1)) - x_0, -x_0, 0)$ with $\alpha = 0.20$ for genetic knockdowns (`None` for small molecules/cytokines).
@@ -80,7 +82,7 @@ flowchart LR
 | **Cross-Cell Transfer (`HepG2`/`Jurkat`/`RPE1`, `N=12`)** | `512` tok, `K562 → Target` | `k562_fit_zeroshot_biokd` | **`+0.3901`** vs. `+0.3469` pb raw | **`+0.0432 [+0.0253, +0.0665]`** | **`12/12` (`100%`)** |
 | **Full `K562` Pillar II (`N=430`, `6,642` genes)** | `0-gen` single pass, **0 SGD** | `CellGemma+-ROM+` | **`+0.2373`** vs. `+0.2344` frozen | **`+0.0029 [+0.0022, +0.0036]`** | `Stage 1–4 > M41-ONLY` |
 
-See [`paper/cellgemma_plus_paper.md`](paper/cellgemma_plus_paper.md) for all full metric tables (`DEG50`, `DEG50 Excl. Target`, `Prec@50`, `RMSE`), the explainable weight-programming rationale table (Section 5.6), and honest limitations (Section 7, including `Standalone Ridge (ROM+)` at `+0.2473` and untested `PIE_jiang` / `8192`-token regimes).
+See [`paper/cellsim.tex`](paper/cellsim.tex) for the CellSim paper: the in-weights embedding cell simulator (operator extracted from frozen embedding geometry, compiled exactly, trace-gated at $\sim\!10^{-7}$), held-out validation ($+0.599$ vs.\ $+0.239$ mean shift), and the fair same-split head-to-head vs.\ stock CellGemma ($+0.574$ vs.\ $+0.331$).
 
 ---
 
@@ -153,7 +155,7 @@ cellgemma-plus-ui   # Offline observatory with sample_benchmark.json (no GPU nee
 
 ```text
 cellgemma-plus/
-├── paper/cellgemma_plus_paper.md         # Full technical paper + weight-programming rationale
+├── paper/cellsim.tex                     # CellSim paper: in-weights embedding cell simulator
 ├── src/cellgemma_plus/                   # Core package (FSM, Wiener, BioKD, calibration, adapter, viz)
 ├── space/                                # Bundled Apache-2.0 Gradio Studio with CellGemma+ toggle
 ├── scripts/
@@ -161,15 +163,33 @@ cellgemma-plus/
 │   ├── compile_cellgemma_plus_adapter.py # CLI-parameterized Pillar II pure-Linear compiler
 │   ├── benchmark_scale_and_tahoe.py      # K562 N=50 stratified & PIE_tahoe N=20 drug benchmarks
 │   ├── benchmark_multicell_and_length.py # 2048-token & cross-lineage HepG2/Jurkat/RPE1 benchmarks
+│   ├── probe_grn_in_weights.py           # Embedding/response geometry probes
+│   ├── race_embedding_vs_regulon.py      # Embedding prior vs DoRothEA prior race
+│   ├── build_embedding_cell.py           # CellSim operator + trace gate + validation
+│   ├── head_to_head_embedding_cell.py    # Held-out sweep vs baselines
+│   ├── fair_head_to_head.py              # Same-split GPU head-to-head vs stock CellGemma
+│   ├── validate_cellsim_biology.py       # Negative controls, signed operator, cross-line
+│   ├── export_cellsim_model.py           # Export to HF TimeLordRaps/cellsim
 │   └── launch_space.py                   # Local Gradio Space launcher
-└── tests/                                # Pytest suite (29 unit & integration tests)
+└── tests/                                # Pytest suite (51 unit & integration tests)
 ```
+
+---
+
+## Provenance & Reproducibility
+
+- **Base model:** `google/cellgemma-e4b` (Apache-2.0), used locally; never trained or edited.
+- **Measured data:** PIE Replogle preprocessing. Expression scale follows Google's revised model card: pseudobulk raw counts → protein-coding subset → library-size normalization → `log1p`.
+- **CellSim model:** [`TimeLordRaps/cellsim`](https://huggingface.co/TimeLordRaps/cellsim) on Hugging Face (operator, compiled block, panel, config).
+- **Paths:** scripts read `CELLGEMMA_MODEL_DIR` / `PIE_REPLOGLE_DIR` (see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
+- **Seeds:** all sampling/probe RNGs are seeded (`default_rng(0)` unless stated); the fair head-to-head subset is a deterministic `rng(0)` permutation.
+- **Hardware:** RTX 4090 (24 GB) for GPU legs; CPU-only paths verified for the Colab example.
 
 ---
 
 ## License & Citation
 
-Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). See [`CITATION.cff`](CITATION.cff) for the machine-readable citation (GitHub's "Cite this repository" button).
 
 ```bibtex
 @software{roost2026cellgemmaplus,
@@ -177,5 +197,12 @@ Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
   title        = {CellGemma+: Inference-Time Invariants and Weight-Programmed Dynamical Cell Simulation for CellGemma-E4B},
   year         = {2026},
   url          = {https://github.com/TimeLordRaps/cellgemma-plus}
+}
+
+@misc{roost2026cellsim,
+  author = {Tyler Roost},
+  title  = {CellSim: An In-Weights Embedding Cell Simulator for CellGemma},
+  year   = {2026},
+  url    = {https://huggingface.co/TimeLordRaps/cellsim}
 }
 ```

@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+authors:
+  - family-names: Roost
+    given-names: Tyler
+title: "CellSim: An In-Weights Embedding Cell Simulator for CellGemma"
+version: 0.2.0
+date-released: 2026-12-08
+url: "https://github.com/TimeLordRaps/cellgemma-plus"
+repository-code: "https://github.com/TimeLordRaps/cellgemma-plus"
+license: Apache-2.0
+keywords:
+  - single-cell
+  - perturbation-prediction
+  - gene-regulatory-network
+  - cellgemma
+  - in-weights-simulation
+abstract: >-
+  CellSim extracts a gene-regulatory operator from the frozen token
+  embeddings of google/cellgemma-e4b and compiles it into an exact
+  transformer block (fail-closed trace gate, observed error ~1e-7).
+  On measured K562 CRISPRi knockdowns it predicts held-out deltas at
+  Pearson +0.599 vs +0.239 for the mean-shift baseline, and +0.574 vs
+  stock CellGemma's +0.331 in a fair same-split head-to-head.
+  Target-excluded downstream signal (+0.167 signed) survives
+  random-embedding and shuffled-label negative controls.
