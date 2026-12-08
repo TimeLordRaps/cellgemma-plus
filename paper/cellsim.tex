@@ -196,6 +196,31 @@ Unsigned, dense ($k{=}382$) & $+0.091$ & Gauss $-0.001$, shuffled $-0.028$ \\
 \label{tab:controls}
 \end{table}
 
+\subsection{Generalization across panels and lines}
+\label{sec:generalization}
+We ask whether the operator generalizes beyond the panel it was tuned on. The operator is the same single object for every line: it is built once from the shared checkpoint embeddings and scored unchanged on each dataset. Table~\ref{tab:general} reports target-excluded Pearson for the PC1-signed and unsigned dense operators across four panels. Two facts are fixed in advance: the sign axis is chosen on embeddings alone, and no panel or hyperparameter was selected using the lines being scored.
+
+\begin{table}[h]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Panel & Operator & K562 & HepG2 & Jurkat & RPE1 \\
+\midrule
+atomic383 (shipped) & PC1-signed & $+0.167$ & $+0.122$ & $+0.145$ & $+0.045$ \\
+atomic383 (shipped) & unsigned & $+0.055$ & $-0.051$ & $-0.016$ & $-0.143$ \\
+pooled400 & PC1-signed & $+0.146$ & $+0.093$ & $+0.101$ & $+0.029$ \\
+union428 & PC1-signed & $+0.142$ & $+0.093$ & $+0.088$ & $+0.032$ \\
+pooled2000 & PC1-signed & $+0.024$ & $+0.014$ & $+0.013$ & $+0.005$ \\
+\bottomrule
+\end{tabular}
+\caption{Target-excluded mean Pearson by panel and line (PIE Replogle). $n$ per line is $138$--$181$ knockdowns. The shipped panel is atomic383; pooled400 keeps all top-400 genes via mean-pooled subtokens; union428 adds the Norman-perturbed genes; pooled2000 widens to the top-2000 expressed genes.}
+\label{tab:general}
+\end{table}
+
+Three findings bound the claim. First, the PC1-signed operator is the only variant that transfers across lines; the unsigned operator is near zero or negative off K562. Second, widening the panel to $2000$ genes dilutes the downstream signal by roughly $6\times$, so the operator captures high-expression biology rather than the whole transcriptome. Third, on the non-PIE Norman CRISPRa overexpression data the signal is null on every panel. Only $9$ perturbations are scorable on the union panel, so that null is uninformative rather than a clean negative. We therefore claim generalization across the four PIE lines in the knockdown regime, and we do not claim generalization to overexpression or to the other decoder datasets in the checkpoint.
+
 \section{Discussion}
 The headline finding is not that a linear operator beats a $4$B-parameter generator --- on a $383$-gene panel of highly expressed genes, with identity readout, that is less surprising than it sounds. The finding is \emph{where the operator came from}: the frozen checkpoint's token embeddings, with no training, no curated signs, and no measured deltas. \texttt{CellGemma} was trained to generate perturbation tokens; whatever regulatory structure its embeddings absorbed during that training is apparently strong enough to drive an exact dynamical simulation that outperforms the model's own generative pathway on measured data.
 
@@ -208,7 +233,7 @@ We have begun the natural next steps, each under the same trace gate. \textbf{(i
   \item \textbf{Panel bias.} The panel is the top-$400$ expressed K562 genes ($383$ after tokenization). Highly expressed genes have stronger, more coherent knockdown responses; performance on low-expression or tissue-specific genes is untested.
   \item \textbf{Unsigned edges (default operator).} Embedding proximity carries no sign, so the shipped operator models co-regulation magnitude, not activation vs.\ repression. The PC1-signed variant (Section~\ref{sec:controls}) recovers part of the missing structure from the weights themselves, but its sign axis is heuristic. The DoRothEA race (Section~\ref{sec:race}) is based on $6$ scored pairs and should be read as directional, not definitive.
   \item \textbf{Panel composition.} The measured panel knockdowns over-represent ribosomal/translation genes. The held-out $69$-knockdown estimate is the primary number; the $138$-knockdown table is the primary \emph{comparison} because all arms share it.
-  \item \textbf{Cell lines and datasets.} Headline validation is K562 (PIE Replogle). The signed operator transfers to HepG2, Jurkat, and RPE1 (Section~\ref{sec:controls}); the unsigned default operator does not. On the non-PIE Norman CRISPRa dataset the signal is weak to null (Discussion) --- overexpression of transcription-factor targets is outside the regime the operator captures.
+  \item \textbf{Cell lines and datasets.} Headline validation is K562 (PIE Replogle). The PC1-signed operator transfers across HepG2, Jurkat, and RPE1 with a smaller effect outside K562 (Section~\ref{sec:generalization}); the unsigned default operator does not. The checkpoint ships $13$ dataset decoders. We have measured ground truth only for PIE and Norman, so the other $9$ decoder datasets are unvalidated and we make no claim about them. On Norman CRISPRa overexpression the signal is null, and that null rests on only $9$ scorable perturbations.
   \item \textbf{Identity readout.} The state is the panel expression profile itself. A learned or decoder-derived readout may change absolute scores, though it cannot change the trace-gate certification.
   \item \textbf{Stock-model recipe.} The stock arm uses the shipped $K{=}1$, $T{=}0.7$ recipe. \texttt{CellGemma+}'s inference invariants improve stock generation (companion paper); the claim here is about weight content, not about the best possible generative pipeline.
 \end{itemize}
