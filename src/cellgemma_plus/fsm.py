@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import time
 import uuid
@@ -503,6 +504,7 @@ class ConstrainedStepProcessor:
         top_logprobs_k: int = 5,
         record_mask_hashes: bool = False,
         gpu_static_cache: Optional[Dict[Tuple[str, str], Dict[str, torch.Tensor]]] = None,
+        collect_telemetry: bool = True,
     ) -> None:
         if apply_constraint and compiled is None:
             raise ValueError("compiled mask set is required when apply_constraint=True")
@@ -512,6 +514,7 @@ class ConstrainedStepProcessor:
         self.compiled = compiled
         self.top_logprobs_k = max(1, int(top_logprobs_k))
         self.record_mask_hashes = bool(record_mask_hashes)
+        self.collect_telemetry = bool(collect_telemetry)
         self._gpu_static_cache = gpu_static_cache if gpu_static_cache is not None else {}
         self.pad_token_id: Optional[int] = getattr(tokenizer, "pad_token_id", None)
 
@@ -743,6 +746,9 @@ class ConstrainedStepProcessor:
                 cur_row = gen_tensor[b]
                 if cur_row.shape[0] > 0 and self._pending_step_meta_by_row[b] is not None:
                     self._resolve_previous_step_row(b, int(cur_row[-1].item()))
+
+        if not self.collect_telemetry:
+            return scores
 
         self._prev_log_probs_rows = None
         with torch.no_grad():
@@ -990,6 +996,13 @@ class CellGemmaPlusEngine:
                 actual_weight_bytes = total
             except Exception:
                 pass
+            require_full_gpu = os.environ.get("CELLGEMMA_REQUIRE_FULL_GPU", "").strip().lower() in ("1", "true", "yes")
+            if require_full_gpu and free_bytes < actual_weight_bytes + int(2.5 * 1024**3):
+                raise RuntimeError(
+                    f"CELLGEMMA_REQUIRE_FULL_GPU set but only {free_bytes // 1024**2}MiB VRAM free; "
+                    f"need >= {(actual_weight_bytes + int(2.5 * 1024**3)) // 1024**2}MiB for full residency. "
+                    "Free the GPU or unset the variable (partial CPU offload silently degrades decode ~5x)."
+                )
             if free_bytes >= actual_weight_bytes + int(2.5 * 1024**3) and dtype_name in ("bfloat16", "float16"):
                 self.model = AutoModelForCausalLM.from_pretrained(
                     str(self.model_dir),
@@ -1021,6 +1034,10 @@ class CellGemmaPlusEngine:
             self.device_strategy = "cpu"
         self.model.eval()
         self.dtype_name = dtype_name
+        device_map = getattr(self.model, "hf_device_map", None)
+        if device_map:
+            devices = sorted({str(v) for v in device_map.values()})
+            self.device_strategy += f" [devices: {', '.join(devices)}]"
 
     def get_decoder_assets(self, dataset: str) -> DecoderAssets:
         ds = str(dataset).strip().lower()
@@ -1092,6 +1109,7 @@ class CellGemmaPlusEngine:
             top_logprobs_k=cfg.top_logprobs_k,
             record_mask_hashes=False,
             gpu_static_cache=self._gpu_static_cache,
+            collect_telemetry=cfg.collect_telemetry,
         )
         gen_kwargs: Dict[str, Any] = {
             "input_ids": input_ids,

@@ -357,6 +357,7 @@ class RunConfig:
     dtype: str = "bfloat16"
     top_logprobs_k: int = 5
     num_return_sequences: int = 1
+    collect_telemetry: bool = True
 
     def __post_init__(self) -> None:
         if self.temperature < 0.0 or not math.isfinite(self.temperature):
