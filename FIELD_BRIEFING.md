@@ -10,12 +10,17 @@ deeper than the person across the table.
 - **AP Chemistry + AP Biology: 5s** (high school, ~14 years ago). Strong
   foundations in stoichiometry, equilibrium, thermo basics, cell biology —
   rusty on mechanism detail, not on concepts.
-- **Chemical Engineering, USC, 2014–2017 (3 years).** This is the secret
-  weapon: ChemE teaches thermo (ΔG, phase equilibria), kinetics (rate laws,
-  Arrhenius, reactor design), transport, and unit operations at a depth most
-  biologists never reach. Mass action, Michaelis–Menten, and energy balances
-  are home turf. **Gap: organic mechanism** (arrow-pushing, synthesis) —
-  never passed OChem. Compensate by leaning on thermo/kinetics framing, which
+- **Chemical Engineering, USC, 2014–2017 (3 years, did not finish).** Real
+  residue: **RICE stoichiometry** (Reaction–Initial–Change–Equilibrium tables —
+  ICE-chart fluency), **analytical chemistry** (equilibria, titrations,
+  spectroscopy basics), and **MATLAB modeling of thermodynamics** problems.
+  Did **not** pass thermo, never reached reactors/transport/unit ops. So:
+  equilibrium bookkeeping and computational modeling are genuine; formal
+  thermo/kinetics derivations are *not* home turf — the MATLAB modeling is
+  where the programming strength showed, and it's what led to the CS switch.
+  **Gaps: OChem mechanism** (arrow-pushing, synthesis — never passed) and
+  **formal thermo/kinetics** (ΔG derivations, reactor balances). Compensate
+  by leaning on equilibrium/RICE reasoning and computational framing, which
   is where the deep questions in both papers actually live.
 - **Computer Science (AI focus), 2018–2021.** Transformers, optimization,
   probabilistic models — the ML side is native.
@@ -25,10 +30,15 @@ deeper than the person across the table.
   architecture (tiled substrates, computation-as-cache) — this is a genuine
   edge over both pure chemists and pure ML people.
 
-**Net calibration:** thermo/kinetics/nano = expert-adjacent; ML = expert;
-OChem mechanisms + biochem pathways = the two gaps to shore up. The briefing
-below weights accordingly: mechanisms get explicit treatment (Part 0.4),
-thermo/kinetics get the deep-angle treatment they deserve.
+**Net calibration:** equilibrium stoichiometry (RICE) + computational
+modeling (MATLAB) + nano (COSMOS) = solid; ML = expert. **Gaps: OChem
+mechanisms, formal thermo/kinetics derivations, biochem pathways.** The
+briefing below weights accordingly: mechanisms (Part 0.4) and thermo/kinetics
+(Part 0.3) get explicit treatment as study material, framed through
+equilibrium bookkeeping and computation — the angles that are actually yours.
+The honest one-liner for interviews: "ChemE taught me equilibrium thinking
+and computational modeling; I discovered I was better at programming than
+at reactor design, so I switched to CS/AI — the modeling instinct carried over."
 
 ---
 
@@ -76,6 +86,12 @@ context-dependent: a buried Asp can have its pKa shifted by 3–4 units. Experts
 think in pKa shifts; novices think in fixed charges.
 
 ### 0.3 Thermodynamics and kinetics — the two questions every chemist asks
+
+*Study material (thermo was not passed — learn it through RICE/equilibrium
+bookkeeping, which is the part that stuck):* every ΔG question reduces to an
+ICE table with energies attached. ΔG°′ = −RT ln K is just "where does the
+equilibrium sit, in energy units." Kinetics adds one idea: the barrier ΔG‡
+between the R and E rows of the table.
 
 - **Thermodynamics (ΔG):** ΔG = ΔH − TΔS. Negative ΔG = spontaneous.
   ΔG°′ = −RT ln K_eq. A binding Kd of 1 nM ↔ ΔG ≈ −12.4 kcal/mol at 25 °C.
