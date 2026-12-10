@@ -12,8 +12,9 @@ deeper than the person across the table.
   rusty on mechanism detail, not on concepts.
 - **Chemical Engineering, USC, 2014–2017 (3 years, did not finish).** Real
   residue: **RICE stoichiometry** (Reaction–Initial–Change–Equilibrium tables —
-  ICE-chart fluency), **analytical chemistry** (equilibria, titrations,
-  spectroscopy basics), and **MATLAB modeling of thermodynamics** problems.
+  ICE-chart fluency), **analytical chemistry with lab experience** (equilibria,
+  titrations, spectroscopy, bench technique — solutions, dilutions, controls),
+  and **MATLAB modeling of thermodynamics** problems.
   Did **not** pass thermo, never reached reactors/transport/unit ops. So:
   equilibrium bookkeeping and computational modeling are genuine; formal
   thermo/kinetics derivations are *not* home turf — the MATLAB modeling is
@@ -39,6 +40,123 @@ equilibrium bookkeeping and computation — the angles that are actually yours.
 The honest one-liner for interviews: "ChemE taught me equilibrium thinking
 and computational modeling; I discovered I was better at programming than
 at reactor design, so I switched to CS/AI — the modeling instinct carried over."
+
+---
+
+## Bridges: from what you know to what experts say
+
+Each bridge starts from a skill you actually have (lab bench, RICE tables,
+MATLAB, COSMOS nano) and lands on the expert term/concept. Review in this
+order — anchor first, terminology second.
+
+### Bridge 1: RICE table → equilibrium constant → ΔG → binding affinity
+
+You know: RICE (Reaction–Initial–Change–Equilibrium) bookkeeping from
+stoichiometry/AChem. Expert term: **mass action law**, K_eq = Π[products]^ν /
+Π[reactants]^ν at equilibrium. Bridge: your RICE "E" row *is* K_eq evaluated
+at one composition. ΔG°′ = −RT ln K just converts the E-row ratio to energy.
+**Kd** (dissociation constant) is K_eq for P·L ⇌ P + L read backwards:
+Kd = 1 nM ↔ ΔG°′ ≈ −12.4 kcal/mol. When a biologist says "tight binder,"
+they mean "E-row sits far left." When they say "ΔΔG of mutation," they mean
+"how much did the E-row move" — computed by comparing two RICE tables.
+*Review drill: write the RICE table for P + L ⇌ PL with Kd = 1e-9, [P]tot =
+[L]tot = 1e-6. Fraction bound? (Answer: ~99.9% — solve the quadratic.)*
+
+### Bridge 2: AChem lab → pKa → charge states → salt bridges/H-bonds
+
+You know: titration curves, indicators, buffers from analytical lab.
+Expert terms: **pKa**, **Henderson–Hasselbalch** (pH = pKa + log([A−]/[HA])),
+**zwitterion** (amino acid at neutral pH: NH3+ and COO− simultaneously).
+Bridge: your titration midpoint *is* the pKa (half-neutralization point).
+In proteins: Asp/Glu side chains (pKa ~4) are COO− at pH 7.4; Lys (pKa ~10.5)
+is NH3+; His (pKa ~6.0) titrates near physiological pH — the only residue
+that can act as both acid and base at pH 7.4, hence catalytic triads.
+**Salt bridge** = COO−···H3N+ ion pair (your AChem ionic interactions,
+now intramolecular). **pKa shift** = buried Asp next to hydrophobes has its
+titration midpoint moved by 2–4 pH units (environment changes the E-row).
+*Review drill: why is His the catalytic residue and not Lys? (pKa near 7.4 →
+can both donate and accept a proton at physiological pH.)*
+
+### Bridge 3: MATLAB thermo modeling → free-energy landscapes → folding funnel
+
+You know: numerical modeling in MATLAB — discretize, iterate, converge.
+Expert terms: **free-energy landscape** (energy as a function of conformation),
+**global minimum** (native state, Anfinsen), **local minima** (traps),
+**gradient descent / Langevin dynamics** (your MATLAB iteration, plus noise).
+Bridge: your MATLAB solver minimizing an objective *is* a folding simulation
+with the physics replaced by a potential. ESM-Sim's `minimize_energy` is
+literally this: start from coords, descend E, report the minimum. The
+**folding funnel** is the landscape shape that makes descent work (Levinthal:
+random search is impossible, biased descent is fast). **ΔΔG** = difference
+in minimum depth between wild-type and mutant landscapes.
+*Review drill: sketch E vs a reaction coordinate for (a) a two-state folder,
+(b) a molten globule, (c) an intrinsically disordered protein. Which has a
+single deep minimum?*
+
+### Bridge 4: Basic lab bench → spectroscopy → structure validation
+
+You know: wet lab basics — solutions, dilutions, titrations, maybe UV-Vis.
+Expert terms: **circular dichroism (CD)** (secondary structure content),
+**NMR** (solution structure, dynamics), **X-ray crystallography** (the PDB
+gold standard — electron density maps → atomic coordinates), **cryo-EM**
+(single-particle averaging, no crystals needed).
+Bridge: every "measured structure" in ESM-Sim validation is one of these
+four, deposited in the PDB with a resolution and R-free. When someone says
+"2.1 Å structure," they mean the electron-density map resolved features
+2.1 Å apart — smaller = better. **Post-cutoff held-out set** = structures
+deposited after June 30, 2025, which ESMFold2-Cutoff2025 cannot have memorized.
+*Review drill: a paper claims a 3.5 Å cryo-EM structure of a flexible complex.
+What can and cannot be trusted at that resolution? (Backbone trace yes;
+side-chain rotamers and waters no.)*
+
+### Bridge 5: COSMOS nano → self-assembly → protein folding → chip mapping
+
+You know: nanochemistry — self-assembly, surface effects, bottom-up fab.
+Expert terms: **self-assembly** (weak interactions → ordered structures),
+**hydrophobic effect** (entropy-driven, your nano intuition applies directly),
+**surface-to-volume scaling** (nanoscale = surface-dominated).
+Bridge: protein folding *is* self-assembly with a sequence program — same
+thermodynamics, evolved instead of designed. The chip-mapping architecture
+is bottom-up self-assembly (programmable tiles) with top-down addressing
+(which tile runs which cell type) — say exactly that sentence and nano
+reviewers nod. **Scaling-law framing:** our pooled2000 dilution (signal
+drops ~6× when panel widens 400→2000) is a surface/bulk-style scaling
+observation: coherent signal lives in the high-expression "surface" layer.
+*Review drill: why does a 5 nm particle melt below the bulk melting point?
+(Surface atoms are under-coordinated → less cohesive energy per atom.)*
+
+### Bridge 6: CS/AI → transformers → embeddings → CellSim/ESM-Sim
+
+You know: transformers, attention, embeddings, optimization (expert).
+Expert terms to add: **distributional hypothesis** ("you shall know a word
+by the company it keeps" — Firth 1957; embeddings = co-occurrence geometry),
+**masked language modeling** (ESM pretraining: mask 15%, predict — BERT for
+proteins), **distogram** (pairwise distance distribution head),
+**energy-based model** (p(x) ∝ exp(−E(x)) — our ESM-Sim reinterpretation),
+**fixed point / contraction** (Banach: spectral norm < 1 ⇒ unique fixed
+point, geometric convergence — your MATLAB iteration with a proof).
+Bridge: CellSim's operator *is* an embedding-similarity graph diffusion;
+ESM-Sim's potential *is* a distogram head read as an energy. Both are
+"read a program out of a frozen network" — Program-As-Weights.
+*Review drill: explain to a biologist why cosine similarity of embeddings
+should predict co-regulation, in one sentence without the word "embedding."
+("Genes that work together are used together in the training data, so the
+model places them nearby — proximity is a learned co-occurrence statistic.")*
+
+### Bridge 7: Lab safety/bench → Perturb-seq → what "measured" means
+
+You know: bench basics — controls, replicates, blanks.
+Expert terms: **guide RNA efficacy** (not all CRISPRi guides knock down
+equally — a confounder), **MOI** (multiplicity of infection, guides/cell),
+**pseudobulk** (average cells per condition — your "run the blank 100× and
+average" instinct, formalized), **batch effect** (systematic lab/day offsets).
+Bridge: Perturb-seq is a massively parallel bench experiment where each cell
+is one reaction vessel with a barcode. "Measured Δ" = perturbed pseudobulk
+minus control pseudobulk, with guide-efficacy and cell-cycle as the known
+contaminants. Our target-excluded metric exists because the target coordinate
+is the *positive control* (must go down) — including it inflates every score.
+*Review drill: a Perturb-seq paper reports r=0.9 full-profile. First question?
+("What's the target-excluded score, and what's the diagonal-only baseline?")*
 
 ---
 
