@@ -27,6 +27,25 @@
 
 ---
 
+## What this repository does (30-second version)
+
+**CellSim — a fast virtual-cell model extracted from CellGemma's own embeddings.** Without any training, we read a sparse regulatory operator out of the frozen `google/cellgemma-e4b` token embeddings (cosine geometry, top-$k$ sparsified, spectrally capped), compile it into an exact transformer block (trace-gated against a NumPy specification at $\sim\!10^{-7}$ before any biology is scored), and replay it to its fixed point per knockdown. On measured K562 CRISPRi data (PIE Replogle, 138 panel knockdowns, identical gene coordinates for every arm):
+
+| System | Full-profile Pearson $r$ | Target-excluded $r$ | Cost per knockdown |
+|---|---|---|---|
+| **CellSim (embedding operator, CPU)** | **+0.578** | +0.040 unsigned / **+0.167 PC1-signed** | ~30 ms CPU |
+| Stock CellGemma (512-token cap) | +0.352 | — | ~65 s GPU |
+| Stock CellGemma (8192-token cap, paired $n{=}10$) | +0.351 | — | minutes GPU |
+| `mean_delta_global` (zero-LLM baseline) | +0.254 | — | constant |
+
+CellSim beats the mean-shift baseline by $\sim\!2.3\times$ and stock generation by $\sim\!1.6\times$ at roughly three orders of magnitude less compute. Target-excluded scores (downstream response only, target coordinate removed) are the scientifically meaningful numbers: random-embedding and shuffled-label controls score $\approx 0$; a co-regulation operator estimated from other cell lines' measured data scores +0.078 vs. CellSim's +0.167 (PC1-signed). Full details, CIs, and limitations (panel bias, pretraining-contamination caveat) are in [`paper/cellsim.tex`](paper/cellsim.tex).
+
+**CellGemma+ — inference-time fixes for the generative pathway.** Pseudobulk conditioning, an $O(1)$ grammar mask, Empirical-Bayes shrinkage, and a CRISPRi target prior recover most of the gap the shipped example code loses (K562 stratified $N{=}50$: +0.2282 → +0.2807 zero-fit, 95% CI [+0.0348, +0.0714]; see [`paper/cellgemma_plus.tex`](paper/cellgemma_plus.tex)).
+
+**Hybrid (untested hypothesis, stated plainly):** combining the CellSim embedding operator with CellGemma+'s constrained generative pathway — e.g., using the compiled operator as a prior/residual corrector inside Pillar I decoding — is the natural next experiment. We have **not** yet measured a hybrid; the table above compares the components separately. Claims about hybrid performance would be speculation until run.
+
+---
+
 ## Bio-to-ML in 30 Seconds
 
 If you know PyTorch and LLMs but zero biology, here is the entire problem setup:
@@ -44,7 +63,7 @@ If you know PyTorch and LLMs but zero biology, here is the entire problem setup:
 
 ## Highlights
 
-Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nadig_essential`) and chemical (`PIE_tahoe`) perturbation screens reveals inference-time failure modes (unconstrained loops, NumPy last-write-wins overwrite of repeated genes, decoder count skew from truncation, and `9/14` wrong-sign target predictions) that made `CellGemma` trail the zero-LLM `mean_shift_baseline` **under our 512- and 2048-token generation caps**. **Caveat:** the model card recommends `max_new_tokens=8192`, which we did not run, so these results do not show that the card's recommended configuration trails the mean shift. The card's guidance also says to pseudobulk the baseline (pseudobulk raw counts → protein-coding subset → library-size normalization → `log1p`), while its example code defaults to a single control cell (`cell_idx=0`); we follow the guidance. The grammar mask, shrinkage, and target prior below are additions of this work, since the card describes plain sampling. **CellGemma+** uses **zero gradient updates (`0 SGD`)**:
+Auditing stock `google/cellgemma-e4b` against wet-lab CRISPRi (`PIE_replogle_nadig_essential`) and chemical (`PIE_tahoe`) perturbation screens reveals inference-time failure modes (unconstrained loops, NumPy last-write-wins overwrite of repeated genes, decoder count skew from truncation, and `9/14` wrong-sign target predictions) that made `CellGemma` trail the zero-LLM `mean_shift_baseline` **under our 512- and 2048-token generation caps**. **Caveat:** the model card recommends `max_new_tokens=8192`; a paired 10-knockdown run at 8192 scored essentially the same as the 512 cap (+0.351 vs. +0.344), so these results still do not show that the card's recommended configuration trails the mean shift at full scale. The card's guidance also says to pseudobulk the baseline (pseudobulk raw counts → protein-coding subset → library-size normalization → `log1p`), while its example code defaults to a single control cell (`cell_idx=0`); we follow the guidance. The grammar mask, shrinkage, and target prior below are additions of this work, since the card describes plain sampling. **CellGemma+** uses **zero gradient updates (`0 SGD`)**:
 
 - **Pillar I — Inference-Time Invariants (`0` Weight Edits, Primary Generative Engine):**
   - **Pseudobulk Conditioning (`build_pseudobulk_control`):** Replaces `cell_idx=0` dropout (`r = 0.9273`) with 100-cell pseudobulk averages (`r = 0.9971`) and transfers cleanly to external control matrices (`HepG2`, `Jurkat`, `RPE1`, `CVCL_0023`). This now matches the vendor's documented preprocessing specification (arithmetic mean of per-cell `log1p` profiles, which is not identical to `log1p` of raw-count averages).
@@ -82,7 +101,7 @@ flowchart LR
 | **Cross-Cell Transfer (`HepG2`/`Jurkat`/`RPE1`, `N=12`)** | `512` tok, `K562 → Target` | `k562_fit_zeroshot_biokd` | **`+0.3901`** vs. `+0.3469` pb raw | **`+0.0432 [+0.0253, +0.0665]`** | **`12/12` (`100%`)** |
 | **Full `K562` Pillar II (`N=430`, `6,642` genes)** | `0-gen` single pass, **0 SGD** | `CellGemma+-ROM+` | **`+0.2373`** vs. `+0.2344` frozen | **`+0.0029 [+0.0022, +0.0036]`** | `Stage 1–4 > M41-ONLY` |
 
-The repository has two papers. [`paper/cellgemma_plus.tex`](paper/cellgemma_plus.tex) is the CellGemma+ paper: inference-time constraints and a compiled adapter, with the tables above. [`paper/cellsim.tex`](paper/cellsim.tex) is the CellSim paper: an in-weights embedding cell simulator (operator extracted from frozen embedding geometry, compiled exactly, trace-gated at about 1e-7), held-out validation (+0.599 vs +0.239 mean shift), and a same-split head-to-head on all 138 knockdowns against stock CellGemma capped at 512 tokens (+0.578 vs +0.352).
+The repository has two papers. [`paper/cellgemma_plus.tex`](paper/cellgemma_plus.tex) is the CellGemma+ paper: inference-time constraints and a compiled adapter, with the tables above. [`paper/cellsim.tex`](paper/cellsim.tex) is the CellSim paper: an embedding-derived operator executed in an exact, trace-gated block (operator extracted from frozen embedding geometry, compiled exactly, trace-gated at about 1e-7), held-out validation (+0.599 vs +0.239 mean shift, full-profile; target-excluded +0.040 unsigned / +0.167 PC1-signed), and a same-split head-to-head on all 138 knockdowns against stock CellGemma capped at 512 tokens (+0.578 vs +0.352 full-profile). A paired 10-knockdown run at the card's 8192-token configuration scored +0.351 vs. +0.344 at 512 tokens (difference +0.006, 95% CI [−0.045, +0.060]), so the token cap does not explain the gap; the full 138-knockdown 8192 run is in progress.
 
 ---
 
