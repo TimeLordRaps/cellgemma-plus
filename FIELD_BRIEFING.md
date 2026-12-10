@@ -51,112 +51,324 @@ order — anchor first, terminology second.
 
 ### Bridge 1: RICE table → equilibrium constant → ΔG → binding affinity
 
-You know: RICE (Reaction–Initial–Change–Equilibrium) bookkeeping from
-stoichiometry/AChem. Expert term: **mass action law**, K_eq = Π[products]^ν /
-Π[reactants]^ν at equilibrium. Bridge: your RICE "E" row *is* K_eq evaluated
-at one composition. ΔG°′ = −RT ln K just converts the E-row ratio to energy.
-**Kd** (dissociation constant) is K_eq for P·L ⇌ P + L read backwards:
-Kd = 1 nM ↔ ΔG°′ ≈ −12.4 kcal/mol. When a biologist says "tight binder,"
-they mean "E-row sits far left." When they say "ΔΔG of mutation," they mean
-"how much did the E-row move" — computed by comparing two RICE tables.
-*Review drill: write the RICE table for P + L ⇌ PL with Kd = 1e-9, [P]tot =
-[L]tot = 1e-6. Fraction bound? (Answer: ~99.9% — solve the quadratic.)*
+**Definitions first.** A **ligand (L)** is any molecule that binds a target —
+a drug, a metabolite, another protein. **P** is the protein (target).
+**P·L** (also written PL or P:L) is the bound complex: protein and ligand
+physically stuck together, non-covalently. The reaction
+
+    P + L ⇌ PL
+
+reads: free protein plus free ligand reversibly form the complex. The ⇌
+arrow means both directions happen constantly — complexes form *and* fall
+apart; equilibrium is when the rates balance, not when things stop.
+
+**Kd (dissociation constant)** is defined from the E-row (equilibrium row)
+of your RICE table:
+
+    Kd = [P][L] / [PL]        (concentrations at equilibrium, molar units)
+
+Small Kd = tight binding (E-row sits far left, mostly PL). Large Kd = weak
+binding (mostly free P + L). Kd has units of concentration — it is literally
+"the free-ligand concentration at which half the protein is bound." Check:
+when [L]free = Kd, then [P][L]/[PL] = Kd ⇒ [P] = [PL] ⇒ exactly half bound.
+That one sentence is the fastest way to sanity-check any Kd anyone quotes.
+
+**Worked RICE example (the drill, done properly).** P + L ⇌ PL, Kd = 1e-9 M
+(1 nM, a tight drug-like binder). Start: [P]tot = [L]tot = 1e-6 M (1 µM each),
+no complex yet.
+
+    RICE:        P        +   L        ⇌   PL
+    Initial:     1e-6         1e-6          0
+    Change:      −x           −x           +x
+    Equilibrium: 1e-6−x       1e-6−x        x
+
+Plug into Kd: (1e-6−x)² / x = 1e-9. Solve the quadratic:
+x² − (2e-6 + 1e-9)x + 1e-12 = 0 → x ≈ 9.97e-7 M.
+**Fraction bound** = x / [P]tot = 9.97e-7 / 1e-6 ≈ **99.7%**. So at 1 µM
+with a 1 nM Kd, essentially everything is bound — because total ligand (1 µM)
+is 1000× the Kd. The general lesson: fraction bound depends on [L] *relative
+to* Kd, not on Kd alone. At [L]tot = 1 nM (= Kd), fraction bound ≈ 38%
+(solve the same quadratic — ligand depletion matters at low concentrations,
+which is why the simple "[L]/(Kd+[L])" formula assumes [L]free ≈ [L]tot,
+valid only when ligand is in excess).
+
+**ΔG connection.** ΔG°′ = −RT ln K_eq (for association, K_eq = 1/Kd).
+Kd = 1 nM ⇒ K_eq = 1e9 ⇒ ΔG°′ = −(1.987e-3)(298)(ln 1e9) ≈ −12.3 kcal/mol.
+Every 10× tighter Kd = 1.36 kcal/mol more favorable. **ΔΔG** (mutation
+effect) = ΔG°′_mut − ΔG°′_wt = RT ln(Kd_mut/Kd_wt): a mutation that weakens
+binding 10× costs +1.36 kcal/mol. When ESM-Sim eventually predicts mutation
+effects, ΔΔG is the target quantity — and now you can derive it from a RICE
+table, which is more than most ML people in the room can do.
+
+**Expert vocabulary:** *affinity* (Kd, smaller = tighter), *association
+constant* Ka = 1/Kd, *occupancy* (fraction bound), *stoichiometry* (1:1 here;
+real systems: 2:1, cooperative Hill coefficient n>1 = sigmoidal binding curve),
+*competitive inhibition* (another ligand competes for the same site — RICE
+table with two equilibria sharing P).
 
 ### Bridge 2: AChem lab → pKa → charge states → salt bridges/H-bonds
 
-You know: titration curves, indicators, buffers from analytical lab.
-Expert terms: **pKa**, **Henderson–Hasselbalch** (pH = pKa + log([A−]/[HA])),
-**zwitterion** (amino acid at neutral pH: NH3+ and COO− simultaneously).
-Bridge: your titration midpoint *is* the pKa (half-neutralization point).
-In proteins: Asp/Glu side chains (pKa ~4) are COO− at pH 7.4; Lys (pKa ~10.5)
-is NH3+; His (pKa ~6.0) titrates near physiological pH — the only residue
-that can act as both acid and base at pH 7.4, hence catalytic triads.
-**Salt bridge** = COO−···H3N+ ion pair (your AChem ionic interactions,
-now intramolecular). **pKa shift** = buried Asp next to hydrophobes has its
-titration midpoint moved by 2–4 pH units (environment changes the E-row).
-*Review drill: why is His the catalytic residue and not Lys? (pKa near 7.4 →
-can both donate and accept a proton at physiological pH.)*
+**Definitions.** An **acid** donates H+; a **base** accepts H+. For HA ⇌ H+ + A−,
+**Ka** = [H+][A−]/[HA] and **pKa** = −log10(Ka). Your AChem titration curve
+plots pH vs base added; the **midpoint** (half-neutralization, [HA]=[A−]) is
+exactly pH = pKa — that's not a coincidence, it's Henderson–Hasselbalch:
+pH = pKa + log([A−]/[HA]), and at the midpoint the log term is 0.
+**Buffer** = a solution resisting pH change near its pKa (both forms present
+to absorb added H+ or OH−). Blood buffer: bicarbonate/carbonic acid, pKa 6.1,
+operating at pH 7.4 (ratio ~20:1 — works because it's an *open* system, CO2
+exhaled; a closed buffer at 20:1 would be nearly exhausted — good exam trap).
+
+**The amino acid charge table (memorize this — it explains half of biochem):**
+
+| Residue | Side chain | pKa | Charge at pH 7.4 | Role |
+|---|---|---|---|---|
+| Asp (D) | −CH2−COOH | ~3.9 | −1 (COO−) | acid/base catalysis, metal binding, salt bridges |
+| Glu (E) | −CH2−CH2−COOH | ~4.3 | −1 (COO−) | same, one carbon longer (reach matters) |
+| His (H) | imidazole ring | ~6.0 | ~10% +1 | **the** catalytic residue (see below) |
+| Cys (C) | −CH2−SH | ~8.3 | ~0 (SH) | disulfides, covalent catalysis, metal sites |
+| Tyr (Y) | phenol −OH | ~10 | 0 | H-bonding, phosphorylation site |
+| Lys (K) | −(CH2)4−NH2 | ~10.5 | +1 (NH3+) | salt bridges, Schiff bases, ubiquitination |
+| Arg (R) | guanidinium | ~12.5 | +1 (always) | strongest salt bridges, DNA binding |
+
+**Why Asp/Glu matter so much ("why biology can function at all" — you're
+right, and here's the mechanism).** Three reasons, in increasing depth:
+
+1. **Charge at physiological pH.** pKa ~4 means at pH 7.4 they are >99.9%
+   deprotonated: a guaranteed −1 charge, always on. Biology's negative
+   charges are almost all Asp/Glu (plus phosphate backbones). Negative
+   surface patches recruit positive partners (Lys/Arg-rich proteins, metal
+   cations like Mg2+/Ca2+, positively charged drug molecules). Electrostatic
+   steering: a −1 patch accelerates association of a +1 partner by orders of
+   magnitude (diffusion-limited binding enhancement).
+2. **They are general acid/base catalysts.** COO− can accept a proton (base);
+   COOH can donate one (acid). In enzyme active sites, Asp/Glu/His triads
+   shuttle protons during catalysis — e.g. the serine protease triad
+   Asp102–His57–Ser195: Asp orients and polarizes His, His deprotonates Ser,
+   Ser attacks the substrate carbonyl. Remove the Asp and catalysis dies
+   (10^4–10^6× slower) even though the substrate still binds. This is the
+   cleanest proof that *chemistry*, not just binding, is Asp/Glu's job.
+3. **Metal coordination.** COO− oxygens chelate Mg2+, Ca2+, Zn2+, Fe2+/3+.
+   ATP is biologically active as Mg-ATP (the Mg2+ shields phosphate charges);
+   kinases position Asp/Glu carboxylates to coordinate the Mg2+ and the
+   γ-phosphate simultaneously. DNA/RNA polymerases use two-metal-ion
+   catalysis with Asp/Glu carboxylates holding both metals. No carboxylates,
+  no phosphoryl transfer, no heredity chemistry.
+
+**His vs Lys (the drill, answered).** Catalysis at pH 7.4 needs a residue
+that can be protonated *and* deprotonated in the working range — i.e. pKa
+near 7.4. His (pKa 6.0, environment-tunable to ~7) qualifies: at pH 7.4 it's
+~4% protonated in water but active sites shift its pKa up, making it a
+part-time acid/base. Lys (pKa 10.5) is *always* NH3+ at pH 7.4 — it can
+donate a proton only by becoming neutral NH2, which costs ~4 kcal/mol uphill;
+it cannot accept a proton at all (already full). Lys is a structural/electrostatic
+residue (salt bridges, Schiff-base chemistry with aldehydes where the neutral
+form is the reactive species — rare and special), not a general base. Rule:
+**pKa near working pH ⇒ catalytic; pKa far ⇒ structural.**
+
+**Salt bridge:** COO−···H3N+ (Asp/Glu with Lys/Arg) — an ionic H-bond pair.
+Strength in water is modest (~0.5–1.5 kcal/mol net, because water competes
+for both charges — your AChem solvation intuition), but *buried* salt bridges
+are strong and specificity-determining. **pKa shift:** bury an Asp in a
+hydrophobic core and you force a charge into a low-dielectric environment —
+the titration midpoint moves up 2–4 units (the protein pays to keep it
+protonated/neutral). Enzymes exploit this: a buried Asp with shifted pKa
+becomes a *stronger* base when deprotonated. Environment rewrites the table —
+that's the deep point experts make.
+
+**Zwitterion:** a free amino acid at neutral pH carries NH3+ *and* COO−
+simultaneously (net 0, but two charges). Inside a protein, the backbone
+NH/CO are consumed by peptide bonds; only side chains titrate (table above)
+plus the two termini.
 
 ### Bridge 3: MATLAB thermo modeling → free-energy landscapes → folding funnel
 
-You know: numerical modeling in MATLAB — discretize, iterate, converge.
-Expert terms: **free-energy landscape** (energy as a function of conformation),
-**global minimum** (native state, Anfinsen), **local minima** (traps),
-**gradient descent / Langevin dynamics** (your MATLAB iteration, plus noise).
-Bridge: your MATLAB solver minimizing an objective *is* a folding simulation
-with the physics replaced by a potential. ESM-Sim's `minimize_energy` is
-literally this: start from coords, descend E, report the minimum. The
-**folding funnel** is the landscape shape that makes descent work (Levinthal:
-random search is impossible, biased descent is fast). **ΔΔG** = difference
-in minimum depth between wild-type and mutant landscapes.
-*Review drill: sketch E vs a reaction coordinate for (a) a two-state folder,
-(b) a molten globule, (c) an intrinsically disordered protein. Which has a
-single deep minimum?*
+**Definitions.** A **free-energy landscape** is E as a function of *all*
+degrees of freedom (for a protein: every bond angle, every coordinate).
+**Conformation** = one point on the landscape. **Native state** = the global
+minimum. **Anfinsen's dogma** (Nobel 1972): the amino-acid sequence alone
+determines the native structure — all folding information is in the sequence,
+given the environment (solvent, pH, temperature). **Levinthal's paradox:**
+a 100-residue protein has ~10^300 possible conformations; random search
+would take longer than the age of the universe, yet proteins fold in
+milliseconds. Resolution: the landscape is *funneled* — biased downhill
+toward the native state, so descent (not search) finds it. **Local minima**
+= traps (misfolded states separated by barriers). **Molten globule** =
+compact but unstructured intermediate (secondary structure formed, tertiary
+packing loose). **Intrinsically disordered protein (IDP)** = no single
+minimum; an ensemble of conformations is the functional state.
+
+**Your MATLAB bridge, made precise.** When you modeled thermo problems in
+MATLAB you did: define objective f(x), iterate x ← x − lr·∇f(x), check
+convergence. That *is* gradient descent on a landscape. ESM-Sim's
+`minimize_energy` is the identical loop with f = distogram energy and
+x = 3D coordinates. Two expert refinements to know:
+- **Langevin dynamics** = gradient descent + random thermal kicks
+  (x ← x − lr·∇E + √(2·lr·kT)·noise). At T→0 it reduces to your MATLAB
+  iteration; at finite T it samples the Boltzmann distribution
+  p(x) ∝ exp(−E/kT) — ensembles instead of single minima. This is the
+  roadmap from ESM-Sim v1 (minima) to v2 (ensembles, disorder-aware).
+- **Barriers matter:** descent finds *a* minimum, not *the* minimum.
+  Folding simulations worry about kinetic traps; structure predictors
+  (ESMFold2) sidestep this by learning the funnel shape from PDB statistics.
+
+**ΔΔG, precisely.** ΔG_fold = G_unfolded − G_folded (negative = stable).
+ΔΔG_mut = ΔG_fold(mutant) − ΔG_fold(wt). Positive ΔΔG = destabilizing.
+Typical values: most point mutations |ΔΔG| < 2 kcal/mol; >3 kcal/mol usually
+unfolds the protein. Experimental source: ProThermDB (folding), SKEMPI
+(binding). Computational incumbents: FoldX, Rosetta ddG — physics-based,
+slow, ~1 kcal/mol accuracy. ESM-Sim's bet: a learned potential (distogram)
+minimized twice (wt, mut) gives ΔΔG from minimum-depth difference, fast.
+
+*Review drill (answered): (a) two-state folder — one deep narrow minimum,
+high barrier to unfolded ensemble. (b) molten globule — broad shallow basin,
+secondary structure without fixed tertiary packing. (c) IDP — flat landscape,
+no dominant minimum; function lives in the ensemble. Only (a) has a single
+deep minimum — which is why structure predictors work on (a), struggle on
+(b), and should predict disorder on (c) (pLDDT < 50 is the tell).*
 
 ### Bridge 4: Basic lab bench → spectroscopy → structure validation
 
-You know: wet lab basics — solutions, dilutions, titrations, maybe UV-Vis.
-Expert terms: **circular dichroism (CD)** (secondary structure content),
-**NMR** (solution structure, dynamics), **X-ray crystallography** (the PDB
-gold standard — electron density maps → atomic coordinates), **cryo-EM**
-(single-particle averaging, no crystals needed).
-Bridge: every "measured structure" in ESM-Sim validation is one of these
-four, deposited in the PDB with a resolution and R-free. When someone says
-"2.1 Å structure," they mean the electron-density map resolved features
-2.1 Å apart — smaller = better. **Post-cutoff held-out set** = structures
-deposited after June 30, 2025, which ESMFold2-Cutoff2025 cannot have memorized.
-*Review drill: a paper claims a 3.5 Å cryo-EM structure of a flexible complex.
-What can and cannot be trusted at that resolution? (Backbone trace yes;
-side-chain rotamers and waters no.)*
+**Definitions.** **Spectroscopy** = measuring light absorption/emission to
+infer structure/composition. Your AChem UV-Vis (Beer–Lambert: A = εbc) is the
+same idea scaled up. The four structure methods, in the order experts rank
+their evidence:
+
+- **X-ray crystallography:** X-rays diffract off a protein *crystal*; the
+  diffraction pattern inverts (Fourier transform) to an electron-density map;
+  atoms are placed into density. **Resolution** (Å) = smallest resolvable
+  feature: 1.5 Å = individual atoms clear, waters visible; 2.5 Å = backbone
+  confident, some side chains ambiguous; 3.5 Å = fold trace only. **R-free**
+  = cross-validation residual (held-out reflections) — crystallography's own
+  fit/eval split; R-free ≪ R-work gap means overfitting. Requires crystals —
+  membrane proteins and flexible complexes resist.
+- **Cryo-EM:** plunge-freeze particles in ice, image thousands, average
+  computationally (single-particle analysis). No crystals. Resolution race
+  since 2013 ("resolution revolution"); flexible regions blur out (they move
+  between particles and average away — disorder is *invisible*, not absent).
+- **NMR:** solution-state, no crystals, gives dynamics + ensembles, but size
+  limit ~30–40 kDa practical. Chemical shifts report local environment —
+  your spectroscopy intuition, per-atom.
+- **Circular dichroism (CD):** UV absorption difference for left/right
+  circularly polarized light → secondary-structure fractions (α-helix has a
+  signature double minimum at 208/222 nm). Low resolution, high throughput —
+  the "quick check" before committing to a structure method.
+
+**Bridge to ESM-Sim validation.** Every "measured structure" is one of these,
+deposited in the **PDB** (Protein Data Bank) with method + resolution +
+R-free metadata. **Post-cutoff held-out set** = PDB entries deposited after
+June 30, 2025 — ESMFold2-Cutoff2025 trained on structures up to that date, so
+later entries are uncontaminated test cases (the structural analog of our
+CellSim fit/eval split, enforced by time instead of by us).
+*Review drill (answered): 3.5 Å cryo-EM of a flexible complex — trust the
+backbone trace and domain placement; distrust side-chain rotamers, waters,
+and any flexible-region conformation (averaged away). If the paper shows
+atomic detail in a flexible loop at 3.5 Å, be suspicious.*
 
 ### Bridge 5: COSMOS nano → self-assembly → protein folding → chip mapping
 
-You know: nanochemistry — self-assembly, surface effects, bottom-up fab.
-Expert terms: **self-assembly** (weak interactions → ordered structures),
-**hydrophobic effect** (entropy-driven, your nano intuition applies directly),
-**surface-to-volume scaling** (nanoscale = surface-dominated).
-Bridge: protein folding *is* self-assembly with a sequence program — same
-thermodynamics, evolved instead of designed. The chip-mapping architecture
-is bottom-up self-assembly (programmable tiles) with top-down addressing
-(which tile runs which cell type) — say exactly that sentence and nano
-reviewers nod. **Scaling-law framing:** our pooled2000 dilution (signal
-drops ~6× when panel widens 400→2000) is a surface/bulk-style scaling
-observation: coherent signal lives in the high-expression "surface" layer.
-*Review drill: why does a 5 nm particle melt below the bulk melting point?
-(Surface atoms are under-coordinated → less cohesive energy per atom.)*
+**Definitions.** **Self-assembly:** components organize into ordered
+structures through weak interactions alone (H-bonds, van der Waals,
+hydrophobic effect) — no external template. Examples from your COSMOS
+toolkit: micelles (surfactants above the critical micelle concentration),
+DNA origami (programmed base-pairing folds a scaffold strand into shapes),
+block-copolymer phase separation. **Surface-to-volume scaling:** for a
+sphere, surface/volume = 3/r — halve the radius, double the surface fraction.
+At 5 nm most atoms *are* surface atoms. **Bottom-up fabrication:** build from
+molecules up (self-assembly, synthesis). **Top-down:** carve from bulk down
+(lithography). **Hydrophobic effect:** nonpolar surfaces in water force
+ordered water shells (low entropy); burying them frees the water (ΔS > 0) —
+the dominant driver of both micelle formation *and* protein folding.
+
+**Bridge 1 — folding is self-assembly with a program.** A protein is a
+self-assembling polymer whose assembly instructions are its sequence
+(Anfinsen). Same thermodynamics as your nano systems: weak interactions,
+cooperatively summed, select one structure. The difference is evolved vs
+designed sequences — which is why ESMFold2 can *learn* the assembly rules
+from PDB statistics.
+
+**Bridge 2 — chip mapping is bottom-up + top-down.** The architecture
+proposal: programmable tiles (bottom-up, self-assembled or synthesized
+substrates) with top-down addressing (which tile executes which cell-type
+simulator). One sentence for reviewers: *"Bottom-up programmable tiles with
+top-down addressing — self-assembly provides the substrate, lithography
+provides the routing."* That sentence is credible precisely because of COSMOS.
+
+**Bridge 3 — scaling laws.** Why does a 5 nm particle melt below bulk?
+Surface atoms have fewer neighbors → less cohesive energy per atom → the
+solid is destabilized proportionally to surface fraction. Our pooled2000
+result is the same shape of observation in data space: widening the panel
+400→2000 dilutes target-excluded signal ~6× because coherent signal lives
+in the high-expression "surface" layer and the added "bulk" genes contribute
+noise faster than signal. Frame results as scaling laws and both nano and
+ML reviewers recognize the pattern.
+
+*Review drill (answered): 5 nm particle melting-point depression —
+under-coordinated surface atoms, cohesive energy per atom drops with surface
+fraction (∝1/r), so less thermal energy needed to disorder the solid.
+Gibbs–Thomson effect. Same 1/r logic as surface/volume.*
 
 ### Bridge 6: CS/AI → transformers → embeddings → CellSim/ESM-Sim
 
-You know: transformers, attention, embeddings, optimization (expert).
-Expert terms to add: **distributional hypothesis** ("you shall know a word
-by the company it keeps" — Firth 1957; embeddings = co-occurrence geometry),
-**masked language modeling** (ESM pretraining: mask 15%, predict — BERT for
-proteins), **distogram** (pairwise distance distribution head),
-**energy-based model** (p(x) ∝ exp(−E(x)) — our ESM-Sim reinterpretation),
-**fixed point / contraction** (Banach: spectral norm < 1 ⇒ unique fixed
-point, geometric convergence — your MATLAB iteration with a proof).
-Bridge: CellSim's operator *is* an embedding-similarity graph diffusion;
-ESM-Sim's potential *is* a distogram head read as an energy. Both are
-"read a program out of a frozen network" — Program-As-Weights.
-*Review drill: explain to a biologist why cosine similarity of embeddings
-should predict co-regulation, in one sentence without the word "embedding."
-("Genes that work together are used together in the training data, so the
-model places them nearby — proximity is a learned co-occurrence statistic.")*
+**Definitions.** **Distributional hypothesis** (Firth, 1957): "you shall know
+a word by the company it keeps" — meaning is encoded in co-occurrence
+statistics. **Embedding:** a learned vector per token such that tokens used
+in similar contexts land nearby (cosine similarity ≈ relatedness).
+**Masked language modeling (MLM):** hide 15% of tokens, predict them from
+context (BERT; ESM for proteins). The model can only succeed by learning the
+constraints of the domain — grammar for text, physics/evolution for proteins.
+**Distogram:** a head outputting, for every residue pair, a probability
+distribution over distance bins. **Energy-based model (EBM):**
+p(x) ∝ exp(−E(x)/kT) — define an energy, get a probability distribution;
+sampling/minimization replaces direct prediction. **Contraction:** a map
+with Lipschitz constant < 1 (for linear A: spectral norm ‖A‖₂ < 1); Banach's
+theorem guarantees a unique fixed point and geometric convergence from any
+start — your MATLAB iteration, with a proof attached.
+
+**Bridge.** CellSim: embedding cosine → graph → diffusion (resolvent
+(I−A)⁻¹ = ΣA^k, all walk lengths summed) → fixed-point response. ESM-Sim:
+distogram head → pairwise energy → minimization → mutation response. Both
+are *post-hoc reinterpretations* of frozen heads as dynamical objects —
+the EBM move applied to discriminative outputs. Program-As-Weights is the
+discipline that keeps the reinterpretation honest: spec first, compile
+exactly, gate, then biology.
+
+*Review drill (answered): "Genes that work together are used together in
+the training data, so the model places them nearby — proximity is a learned
+co-occurrence statistic." If they push ("isn't that just correlation?"):
+yes — and the paper's contribution is showing the correlation, compiled
+exactly and controlled properly, predicts held-out perturbation responses
+better than the generator that learned it.*
 
 ### Bridge 7: Lab safety/bench → Perturb-seq → what "measured" means
 
-You know: bench basics — controls, replicates, blanks.
-Expert terms: **guide RNA efficacy** (not all CRISPRi guides knock down
-equally — a confounder), **MOI** (multiplicity of infection, guides/cell),
-**pseudobulk** (average cells per condition — your "run the blank 100× and
-average" instinct, formalized), **batch effect** (systematic lab/day offsets).
-Bridge: Perturb-seq is a massively parallel bench experiment where each cell
-is one reaction vessel with a barcode. "Measured Δ" = perturbed pseudobulk
-minus control pseudobulk, with guide-efficacy and cell-cycle as the known
-contaminants. Our target-excluded metric exists because the target coordinate
-is the *positive control* (must go down) — including it inflates every score.
-*Review drill: a Perturb-seq paper reports r=0.9 full-profile. First question?
-("What's the target-excluded score, and what's the diagonal-only baseline?")*
+**Definitions.** **Perturb-seq:** pooled CRISPR screen where each cell gets
+one guide RNA (its perturbation) plus a single-cell RNA-seq readout (its
+response) — millions of (intervention, response) pairs from one experiment.
+**Guide efficacy:** guides vary in knockdown strength (sequence-dependent);
+a weak guide looks like a weak phenotype — a confounder handled by using
+multiple guides per gene and aggregating. **MOI** (multiplicity of
+infection): average guides per cell; MOI ≪ 1 ensures one perturbation per
+cell (Poisson statistics — your probability toolkit). **Pseudobulk:**
+average cells sharing a condition into one profile — kills dropout noise
+(single cells are 70–90% zeros) at the cost of heterogeneity.
+**Batch effect:** systematic offsets by lab/day/library prep — handled by
+controls *within* each batch (your bench instinct: never compare across
+uncontrolled runs). **Positive control:** a condition that must produce a
+known effect (e.g. knockdown of an essential gene must reduce its own
+mRNA) — validates the assay ran correctly.
+
+**Bridge.** Perturb-seq is your bench experiment parallelized: each cell is
+a reaction vessel with a barcode (the guide). "Measured Δ" = perturbed
+pseudobulk − control pseudobulk. Our target-excluded metric exists because
+the target gene is the *positive control coordinate*: it goes down by
+construction in every method (diagonal-only operator scores +0.608
+full-profile), so including it inflates every score and hides the actual
+downstream-response claim. Same logic as excluding your blank from a
+calibration curve's R².
+
+*Review drill (answered): paper reports r=0.9 full-profile. Ask: "What's
+the target-excluded score, and what does a diagonal-only predictor score?"
+If they can't answer, the 0.9 is the positive control talking.*
 
 ---
 
