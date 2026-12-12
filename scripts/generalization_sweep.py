@@ -41,7 +41,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_embedding_cell import load_panel
 from extend_panel_experiment import load_embeddings_pooled
 
-CAP = 0.8
+# Measured winner (sweep_gain_cap_panel, split-half fit/eval): cap 0.99
+# beats 0.8 on target-excluded K562 (eval 0.159 vs 0.132) and every other
+# line. Condition number of (I-A) at 0.99 is ~108 (well-conditioned);
+# 0.999 buys +0.003 for cond ~1080 — not worth it.
+CAP = 0.99
 
 
 def load_kd_lines():

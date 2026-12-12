@@ -7,6 +7,8 @@ import torch
 
 from cellgemma_plus.virtual_cell import (
     SPEC_CORRELATION,
+    CompiledCell,
+    factorize_bilinear,
     SPEC_RELATIVE_ERROR,
     ExactTransitionBlock,
     ReferenceCell,
@@ -278,3 +280,61 @@ def test_trace_gate_rejects_a_perturbed_operator(monkeypatch) -> None:
     drifted = verify_transition(cell, shock, steps=3, block=wrong)
 
     assert not passes_trace_spec(drifted[0])
+
+
+def _small_cell(**kw):
+    rng = np.random.default_rng(0)
+    dim = 12
+    A = rng.normal(size=(dim, dim))
+    A *= 0.45 / np.linalg.norm(A, ord=2)
+    return ReferenceCell(A, np.eye(dim), **kw), rng
+
+
+def test_compiled_cell_linear_passes_gate() -> None:
+    cell, rng = _small_cell()
+    machine = CompiledCell(cell)
+    reports = machine.verify(rng.normal(scale=0.25, size=(3, cell.dimension)))
+    assert all(passes_trace_spec(r) for r in reports)
+
+
+def test_compiled_cell_mass_action_passes_gate() -> None:
+    cell, rng = _small_cell(mass_action=np.full(12, 0.1))
+    machine = CompiledCell(cell)
+    reports = machine.verify(rng.normal(scale=0.25, size=(3, cell.dimension)))
+    assert all(passes_trace_spec(r) for r in reports)
+
+
+def test_compiled_cell_bilinear_passes_gate() -> None:
+    _, rng = _small_cell()
+    dim = 12
+    left = rng.normal(scale=0.3, size=(2, dim))
+    right = rng.normal(scale=0.3, size=(2, dim))
+    bilinear = np.einsum("fi,fj,fk->ijk", left, right, right)
+    cell, _ = _small_cell(bilinear=bilinear, hill_scale=1.5)
+    machine = CompiledCell(cell, hill_rank=2)
+    assert machine.factorization_rel_error < 1e-6
+    reports = machine.verify(rng.normal(scale=0.25, size=(3, dim)))
+    assert all(passes_trace_spec(r) for r in reports)
+
+
+def test_factorize_bilinear_recovers_exact_tensor() -> None:
+    rng = np.random.default_rng(1)
+    dim = 10
+    left = rng.normal(scale=0.3, size=(3, dim))
+    right = rng.normal(scale=0.3, size=(3, dim))
+    bilinear = np.einsum("fi,fj,fk->ijk", left, right, right)
+    L, R = factorize_bilinear(bilinear, 3)
+    approx = np.einsum("fi,fj,fk->ijk", L, R, R)
+    assert np.linalg.norm(approx - bilinear) / np.linalg.norm(bilinear) < 1e-4
+
+
+def test_compiled_cell_rejects_unfactorizable_bilinear() -> None:
+    cell, rng = _small_cell()
+    dim = cell.dimension
+    bilinear = rng.normal(scale=0.3, size=(dim, dim, dim))
+    bad = ReferenceCell(cell.operator, cell.readout, bilinear=bilinear)
+    try:
+        CompiledCell(bad, hill_rank=1, factor_tol=1e-6)
+    except ValueError:
+        return
+    raise AssertionError("expected factorization tolerance failure")

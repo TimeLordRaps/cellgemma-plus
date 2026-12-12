@@ -542,6 +542,141 @@ def verify_hill_quotient(values: np.ndarray, scale: float = 1.0) -> list[float]:
     return [float(np.max(np.abs(compiled - reference)))]
 
 
+def factorize_bilinear(
+    bilinear: np.ndarray,
+    rank: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Approximate ``B[i,j,k] ~= sum_f L[f,i] R[f,j] R[f,k]`` by ALS.
+
+    Alternating least squares: given R, L is a linear least-squares problem;
+    given L, each R[f] is updated by gradient descent on the tensor residual
+    (the R-subproblem is quartic, so no closed form exists). Deterministic
+    seeded init. Returns ``(left_factors, right_factors)``, shapes ``(rank, dim)``.
+    Callers must check the achieved relative error (``CompiledCell`` does).
+    """
+    B = np.asarray(bilinear, dtype=np.float64)
+    if B.ndim != 3 or B.shape[0] != B.shape[1] or B.shape[1] != B.shape[2]:
+        raise ValueError("bilinear tensor must be cubic")
+    dim = B.shape[0]
+    if rank < 1 or rank > dim * dim:
+        raise ValueError("rank must lie in [1, dim^2]")
+    rng = np.random.default_rng(0)
+    L = rng.normal(scale=0.3, size=(rank, dim))
+    R = rng.normal(scale=0.3, size=(rank, dim))
+    Bmat = B.reshape(dim, dim * dim)
+    lr = 0.05
+    prev = np.inf
+    for _ in range(3000):
+        # L-step (exact linear solve given R)
+        P = np.einsum("fj,fk->fjk", R, R).reshape(rank, dim * dim)
+        L = (Bmat @ np.linalg.pinv(P)).T
+        # R-step (gradient descent given L)
+        approx = np.einsum("fi,fj,fk->ijk", L, R, R)
+        resid = approx - B
+        err = float(np.linalg.norm(resid))
+        if abs(prev - err) < 1e-12 * max(prev, 1e-12):
+            break
+        prev = err
+        # d/dR[g,m] sum_ijk resid[i,j,k] L[g,i] R[g,j] R[g,k]
+        #   = 2 * sum_i L[g,i] sum_k resid[i,m,k] R[g,k]   (symmetric in j,k)
+        grad = 2.0 * np.einsum("gi,imk,gk->gm", L, resid, R)
+        R = R - lr * grad
+    return L, R
+
+
+class LinearMassActionMachine(torch.nn.Module):
+    """Linear transition plus mass-action consumption, both compiled."""
+
+    def __init__(self, cell: ReferenceCell) -> None:
+        super().__init__()
+        if cell.bilinear is not None:
+            raise ValueError("LinearMassActionMachine takes no bilinear term")
+        self.linear = ExactTransitionBlock(ReferenceCell(cell.operator, cell.readout))
+        self.mass_action = MassActionBlock(cell.mass_action) if cell.mass_action is not None else None
+
+    def forward(self, state: torch.Tensor, shock: torch.Tensor) -> torch.Tensor:
+        updated = self.linear(state, shock)
+        if self.mass_action is not None:
+            updated = updated - self.mass_action(state)
+        return updated
+
+
+class CompiledCell(torch.nn.Module):
+    """Unified Program-As-Weights machine: any ``ReferenceCell`` behind one gate.
+
+    Composes the linear block, optional mass-action consumption, and optional
+    factorized bilinear Hill term. Construction is fail-closed: the bilinear
+    tensor must be reproduced by its factorization to ``tol`` (relative
+    Frobenius), otherwise ``ValueError``. ``verify`` replays random shocks
+    through NumPy and the compiled machine and returns trace reports;
+    ``replay`` is only meaningful after ``verify`` passes ``passes_trace_spec``.
+    """
+
+    def __init__(
+        self,
+        cell: ReferenceCell,
+        *,
+        hill_rank: int | None = None,
+        factor_tol: float = 1e-3,
+    ) -> None:
+        super().__init__()
+        self.cell = cell
+        self.dimension = cell.dimension
+        if cell.bilinear is not None:
+            rank = hill_rank if hill_rank is not None else cell.dimension
+            left, right = factorize_bilinear(cell.bilinear, rank)
+            approx = np.einsum("fi,fj,fk->ijk", left, right, right)
+            rel = float(np.linalg.norm(approx - cell.bilinear) / max(np.linalg.norm(cell.bilinear), 1e-12))
+            if rel > factor_tol:
+                raise ValueError(
+                    f"bilinear factorization relative error {rel:.2e} exceeds tol {factor_tol}; "
+                    "increase hill_rank or loosen factor_tol"
+                )
+            self.hill_rank = rank
+            self.factorization_rel_error = rel
+            self.machine = CompositeHillMachine(cell, left, right)
+        else:
+            self.hill_rank = 0
+            self.factorization_rel_error = 0.0
+            self.machine = LinearMassActionMachine(cell) if cell.mass_action is not None else ExactTransitionBlock(
+                ReferenceCell(cell.operator, cell.readout)
+            )
+
+    def forward(self, state: torch.Tensor, shock: torch.Tensor) -> torch.Tensor:
+        return self.machine(state, shock)
+
+    @torch.no_grad()
+    def replay(self, shock: torch.Tensor, steps: int, state: torch.Tensor | None = None) -> torch.Tensor:
+        if steps < 1:
+            raise ValueError("steps must be positive")
+        current = torch.zeros_like(shock) if state is None else state
+        rows = [current]
+        for _ in range(steps):
+            current = self.machine(current, shock)
+            rows.append(current)
+        return torch.stack(rows, dim=-2)
+
+    def verify(self, shocks: np.ndarray, steps: int = 5) -> list[dict[str, float]]:
+        """Trace-gate: NumPy specification vs compiled machine on random shocks."""
+        shocks = np.asarray(shocks, dtype=np.float64)
+        if shocks.ndim != 2 or shocks.shape[1] != self.dimension:
+            raise ValueError("shocks must have shape (n, regulatory dimension)")
+        self.eval()
+        reports: list[dict[str, float]] = []
+        for shock in shocks:
+            reference = self.cell.trace(shock, steps)
+            compiled = self.replay(torch.from_numpy(shock.astype(np.float32)), steps).cpu().numpy()
+            reports.append(trace_errors(reference, compiled))
+        return reports
+
+    def steady_state(self, shock: np.ndarray, steps: int = 100) -> np.ndarray:
+        """Fixed point under ``shock`` via compiled replay (gate first, caller-side)."""
+        shock_t = torch.from_numpy(np.asarray(shock, dtype=np.float32))
+        with torch.no_grad():
+            trace = self.replay(shock_t, steps)
+        return trace[-1].cpu().numpy().astype(np.float64)
+
+
 def verify_transition(
     cell: ReferenceCell,
     shocks: np.ndarray,

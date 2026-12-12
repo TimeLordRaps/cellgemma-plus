@@ -4,6 +4,30 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `CompiledCell` unified Program-As-Weights machine (`virtual_cell.py`):
+  linear + mass-action + factorized bilinear Hill behind one fail-closed
+  trace gate; `factorize_bilinear` (ALS) with construction-time relative
+  error check.
+- Gain/cap/panel sweep (`scripts/sweep_gain_cap_panel.py`, split-half
+  fit/eval): spectral cap 0.99 beats 0.8 for the dense operator on
+  target-excluded K562 (eval 0.159 vs 0.132) and every other line
+  (HepG2 0.126 vs 0.093, Jurkat 0.127 vs 0.101, RPE1 0.057 vs 0.029);
+  panel 400 beats 1000/2000 on the common measured subset. Fine sweep
+  (`sweep_cap_decay_fine.py`): cap gains flatten past 0.99 while the
+  resolvent condition number explodes (108 → 1080 at 0.999).
+- Sparse-vs-dense protocol A/B (`ab_sparse_vs_dense_full.py`): the two
+  scoring protocols disagree — sparse k=8 (shipped) wins full-profile
+  (0.586 vs 0.396), dense wins target-excluded (0.169 vs 0.036).
+
+### Changed
+- `SPECTRAL_CAP` 0.8 → 0.99 in `build_embedding_cell.py` and
+  `generalization_sweep.py`. No behavior change for the shipped sparse
+  operator (its norm ~0.73 never reaches the cap; verified identical
+  scores). Dense replay at cap 0.99 needs ~2000 steps or the resolvent.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

@@ -35,7 +35,15 @@ PANEL_SIZE = 400
 SPARSITY_K = 8
 DECAY = 0.45
 GAIN = 0.05
-SPECTRAL_CAP = 0.8
+# Cap 0.99 (was 0.8): measured winner for the DENSE operator
+# (sweep_gain_cap_panel). For the default sparse k=8 operator the norm
+# is ~0.73, so the cap never binds and behavior is unchanged. Note the
+# protocol tradeoff (ab_sparse_vs_dense_full): sparse wins full-profile
+# (0.586 vs 0.396), dense wins target-excluded (0.169 vs 0.036) — the
+# shipped default stays sparse; dense+cap0.99 is available via
+# generalization_sweep.build_operator. Dense replay at cap 0.99 needs
+# ~2000 steps to converge (0.99^2000 ~ 2e-9); use the resolvent instead.
+SPECTRAL_CAP = 0.99
 STEPS = 100
 
 
