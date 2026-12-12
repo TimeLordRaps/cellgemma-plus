@@ -2,8 +2,10 @@
 
 Same measured K562 knockdowns, same shared gene panel, same scoring metric
 (Pearson correlation of predicted vs measured log1p deltas). Base CellGemma runs
-its shipped recipe (pseudobulk conditioning, T=0.7, 512 tokens, K=1 sample);
-the embedding cell is the frozen-weights operator compiled into the exact block.
+pseudobulk conditioning, T=0.7, K=1 sample at max_new_tokens=512 — OUR cap, not
+Google's card recipe (8192; stock@8192 scores +0.448 vs +0.352 here, see
+score_stock8192_full.py). The embedding cell is the frozen-weights operator
+compiled into the exact block.
 
 Results are cached to JSON so the expensive GPU leg is not repeated.
 """

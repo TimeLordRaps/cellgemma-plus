@@ -6,10 +6,15 @@ two papers have been missing.
 
 Arms
 -----
-1. Stock CellGemma (card's recipe): pseudobulk conditioning, T=0.7, K=1,
-   unconstrained decoding, no grammar mask, no shrinkage, no target prior.
+1. Stock CellGemma: pseudobulk conditioning, T=0.7, K=1, unconstrained
+   decoding, no grammar mask, no shrinkage, no target prior. NOTE: run at
+   max_new_tokens=512 (our choice, NOT Google's recipe — their model card
+   specifies 8192; see score_stock8192_full.py: stock@8192 scores +0.448
+   full-profile vs +0.352 here). The 512 in their config.json is the
+   sliding-window attention size, unrelated to generation length.
 2. CellGemma+ Pillar I (inference wrapper): pseudobulk conditioning, FSM mask,
-   T=0.7, K=4 ensemble, Wiener shrinkage, biophysical KD prior.
+   T=0.7, K=4 ensemble, Wiener shrinkage, biophysical KD prior. Also at
+   512 tokens — an 8192 Pillar I run is future work.
 3. CellSim (compiled embedding cell): embedding-derived operator, 100 compiled
    steps, no LLM inference at all.
 

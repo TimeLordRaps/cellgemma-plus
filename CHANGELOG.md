@@ -6,6 +6,15 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Corrected
+- **512-token cap was ours, not Google's.** Their model card specifies
+  `max_new_tokens=8192` (the 512 in `config.json` is the sliding-window
+  attention size). The completed full-138 stock@8192 run scores +0.448
+  full-profile / +0.487 DEG50-excl (vs +0.352/+0.361 at our 512 cap);
+  the earlier paired n=10 subset (+0.351) was unrepresentative. README
+  table and script docstrings corrected; Pillar I was also run at 512,
+  so an 8192 Pillar I + hybrid run is future work.
+
 ### Added
 - **Hybrid measured** (`hybrid_offline.py`, `hybrid_pillar.py`,
   `hybrid_pillar_ci.py`): CellSim (dense cap-0.99 + mass-action) as a
