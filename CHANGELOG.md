@@ -27,6 +27,14 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `generalization_sweep.py`. No behavior change for the shipped sparse
   operator (its norm ~0.73 never reaches the cap; verified identical
   scores). Dense replay at cap 0.99 needs ~2000 steps or the resolvent.
+- Operator-shape sweeps at cap 0.99 (`sweep_operator_shape.py`,
+  `sweep_shape_round2.py`): target-excluded rises with density k,
+  zero-baseline dense peaks (eval +0.169), sparse k=8 cross-line
+  transfer is ~0. Mass-action recheck (`evaluate_massaction_cap099.py`):
+  dense + r=0.05 is the single-machine protocol hedge (full +0.592,
+  excl +0.173 fit, cross +0.095), trace-gated via `CompiledCell`.
+  New preset `build_embedding_cell.dense_embedding_operator`
+  (bit-exact vs the sweep operator); shipped sparse default unchanged.
 
 ## [0.2.0] - 2026-12-08
 

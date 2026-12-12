@@ -8,6 +8,21 @@ Pipeline (same build order as the DoRothEA cell):
 3. Compile into the exact transition block and pass the trace gate.
 4. External validation: knock down panel genes through the compiled block and
    compare fixed-point responses to measured K562 knockdown deltas on shared genes.
+
+Operator presets (measured, split-half fit/eval, target-excluded K562):
+- ``embedding_operator`` (default, sparse k=8): full-profile +0.586,
+  target-excluded +0.036, cross-line ~0.008. Wins the target-dominated
+  full-profile protocol; does not transfer across lines.
+- ``dense_embedding_operator`` (dense, PC1-signed, cap 0.99): full-profile
+  +0.396, target-excluded +0.169, cross-line mean +0.104. Wins the
+  scientifically meaningful protocol and transfers.
+- dense + mass-action r=0.05 (via ``ReferenceCell(mass_action=...)``):
+  full-profile +0.592, target-excluded +0.173 (fit) / +0.150 (eval),
+  cross-line +0.095 — the single-machine hedge between protocols,
+  trace-gated through ``CompiledCell``.
+The two scoring protocols disagree (ab_sparse_vs_dense_full); the
+shipped default stays sparse. See sweep_operator_shape.py,
+sweep_shape_round2.py, evaluate_massaction_cap099.py.
 """
 
 from __future__ import annotations
@@ -109,6 +124,47 @@ def embedding_operator(
         # cap binds for any decay: scaling only `off` cannot fix a decay whose
         # diagonal alone exceeds the cap.
         operator *= SPECTRAL_CAP / norm
+    return operator
+
+
+def dense_embedding_operator(
+    embed: np.ndarray,
+    decay: float = DECAY,
+    gain: float = 2.0,
+    cap: float = SPECTRAL_CAP,
+    baseline_mode: str = "median",
+) -> np.ndarray:
+    """Dense PC1-signed operator (the measured target-excluded winner).
+
+    Edge weights are cosine-minus-baseline over ALL positive edges,
+    signed by the PC1 sign product. ``baseline_mode="zero"`` scored
+    best target-excluded (eval +0.169) at some full-profile cost;
+    ``"median"`` is the balanced default. Pair with
+    ``ReferenceCell(mass_action=0.05)`` for the protocol hedge.
+    """
+    X = embed.astype(np.float64)
+    Xc = X - X.mean(axis=0, keepdims=True)
+    _, _, Vt = np.linalg.svd(Xc, full_matrices=False)
+    s1 = np.sign(Xc @ Vt[0])
+    s1[s1 == 0] = 1
+    unit = X / np.maximum(np.linalg.norm(X, axis=1, keepdims=True), 1e-12)
+    sim = unit @ unit.T
+    if baseline_mode == "median":
+        baseline = float(np.median(sim))
+    elif baseline_mode == "mean":
+        baseline = float(np.mean(sim))
+    elif baseline_mode == "zero":
+        baseline = 0.0
+    else:
+        raise ValueError(f"unknown baseline_mode {baseline_mode!r}")
+    n = len(embed)
+    w = np.maximum(sim - baseline, 0.0)
+    np.fill_diagonal(w, 0.0)
+    off = w * np.outer(s1, s1)
+    operator = (1.0 - decay) * np.eye(n) + gain * off
+    norm = float(np.linalg.norm(operator, ord=2))
+    if norm > cap:
+        operator *= cap / norm
     return operator
 
 
