@@ -7,6 +7,16 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Hybrid measured** (`hybrid_offline.py`, `hybrid_pillar.py`,
+  `hybrid_pillar_ci.py`): CellSim (dense cap-0.99 + mass-action) as a
+  residual corrector on generative predictions. On Pillar I vectors
+  (eval half, α fit on disjoint half): full-profile +0.671 vs +0.624
+  (paired bootstrap CI [+0.036, +0.057]), DEG50-excl +0.489 vs +0.485.
+  On stock CellGemma vectors: +0.367 → +0.615. Post-hoc residual
+  correction on cached vectors; in-decoder integration is future work.
+- `scripts/audit_readme_numbers.py`: traces README headline numbers
+  to their source JSONs (0.578/0.352/0.254 in arm summaries; +0.167
+  in reviewer_baselines.json).
 - `CompiledCell` unified Program-As-Weights machine (`virtual_cell.py`):
   linear + mass-action + factorized bilinear Hill behind one fail-closed
   trace gate; `factorize_bilinear` (ALS) with construction-time relative
