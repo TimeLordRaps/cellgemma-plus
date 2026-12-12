@@ -32,7 +32,8 @@ MIN_FREE_GIB = float(os.environ.get("PILLAR8192_MIN_FREE_GIB", "20"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from cellgemma_plus.assets import build_pseudobulk_control, reconstruct_wiener_ensemble
+from cellgemma_plus.assets import (build_pseudobulk_control, load_kg_sentences,
+                                   reconstruct_wiener_ensemble)
 from cellgemma_plus.fsm import CellGemmaPlusEngine
 from cellgemma_plus.types import GeneticPerturbation, RunConfig
 from unified_head_to_head import load_measured
@@ -49,6 +50,28 @@ def wait_for_gpu(min_free_gib: float) -> None:
         time.sleep(120)
 
 
+def select_genes() -> list:
+    """The exact 138-gene comparison set of the unified head-to-head.
+
+    Primary source: scripts/pillar8192_genes.json (extracted from the
+    unified cache's cgplus:: keys). The seed-0 permutation
+    reconstruction diverges by 3 genes (legacy symbols EPRS/H2AFZ/PHB
+    absent from kg_sentences.json) — do not rely on it alone.
+    """
+    genes_path = Path(__file__).resolve().parent / "pillar8192_genes.json"
+    if genes_path.exists():
+        return [str(g) for g in json.loads(genes_path.read_text(encoding="utf-8"))]
+    kd, _ = load_measured()
+    from build_embedding_cell import load_panel
+    panel, _ = load_panel(400)
+    measured_all = [g for g in panel if g in kd]
+    rng = np.random.default_rng(0)
+    order = rng.permutation(len(measured_all))
+    genes = [measured_all[i] for i in order[:138]]
+    kg = load_kg_sentences(MODEL_DIR)
+    return [g for g in genes if g in kg]
+
+
 def main() -> None:
     kd, pie_pos = load_measured()
     meta = json.loads((PIE_DIR / "meta.json").read_text(encoding="utf-8"))
@@ -59,14 +82,15 @@ def main() -> None:
         cache = json.loads(OUT.read_text(encoding="utf-8"))
         print(f"loaded cache: {len(cache)} entries from {OUT}", flush=True)
 
-    # Gene list: same deterministic order as unified (seed 0 permutation
-    # of panel-measured knockdowns). Reconstruct panel-400 measured set.
+    genes = select_genes()
+    # Pre-flight: every gene must resolve in kg_sentences.json, else
+    # fail now (listing all) instead of dying mid-run at that gene.
+    kg = load_kg_sentences(MODEL_DIR)
+    missing = [g for g in genes if g not in kg]
+    if missing:
+        raise KeyError(f"genes missing from kg_sentences.json: {missing}")
     from build_embedding_cell import load_panel
     panel, _ = load_panel(400)
-    measured_all = [g for g in panel if g in kd]
-    rng = np.random.default_rng(0)
-    order = rng.permutation(len(measured_all))
-    genes = [measured_all[i] for i in order[:138]]
     todo = [g for g in genes if f"cgplus8192::{g}" not in cache]
     print(f"genes: {len(genes)}, remaining: {len(todo)}", flush=True)
     if not todo:
