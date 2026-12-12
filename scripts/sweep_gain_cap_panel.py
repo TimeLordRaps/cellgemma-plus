@@ -34,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from generalization_sweep import load_kd_lines, score_excl, sign_vectors, sim_matrix
 
-CACHE_DIR = Path(r"E:\models\benchmarks\pie_replogle")
+CACHE_DIR = Path(os.environ.get("PANEL_CACHE_DIR", r"E:\models\benchmarks\pie_replogle"))
 
 
 def load_panel_cached(panel_size: int):
