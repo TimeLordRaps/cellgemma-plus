@@ -34,12 +34,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from generalization_sweep import load_kd_lines, score_excl, sign_vectors, sim_matrix
 
-CACHE_DIR = Path(os.environ.get("PANEL_CACHE_DIR", r"E:\models\benchmarks\pie_replogle"))
+def _cache_dir() -> Path:
+    # Resolved at call time, not import time: notebooks set
+    # PANEL_CACHE_DIR after importing this module.
+    return Path(os.environ.get("PANEL_CACHE_DIR", r"E:\models\benchmarks\pie_replogle"))
+
+
+CACHE_DIR = _cache_dir()  # default snapshot for any external readers
 
 
 def load_panel_cached(panel_size: int):
     """Load (panel, embed) from the cached npz (avoids shard mmap)."""
-    d = np.load(CACHE_DIR / f"panel{panel_size}_embeddings.npz", allow_pickle=False)
+    d = np.load(_cache_dir() / f"panel{panel_size}_embeddings.npz", allow_pickle=False)
     return list(d["panel"]), d["embed"]
 
 
