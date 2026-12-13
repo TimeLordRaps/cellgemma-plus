@@ -295,6 +295,21 @@ The study has boundaries that should remain attached to the claims.
 \section{Conclusion}
 Under our $512$- and $2048$-token generation caps, \texttt{CellGemma} run through the model card's example code can lose to the constant mean shift for concrete, auditable reasons: invalid token trajectories, last-write-wins reconstruction, and no enforcement of a known repressive direct effect. A paired $10$-knockdown run at the card's $8192$-token configuration scored the same as the $512$ cap ($+0.351$ versus $+0.344$), but the full-cohort $8192$ run was not performed, so this is not a claim about that configuration at scale. Pillar~I addresses those failure modes, using a grammar mask, shrinkage, and a target prior that are additions of this work, and produces statistically supported gains on stratified K562 generation, cross-line transfer, and held-out chemical perturbations. Its zero-parameter version is the central result; four-parameter calibration is a modest, explicitly supervised refinement.
 
-Pillar~II shows that a contractive low-rank update can be serialized into dormant linear subspaces with near-exact reload parity. On the full held-out split its effect is positive but small, and compiling external features through that bottleneck underperforms reading them out directly. The accurate summary is therefore not that one adapter uniformly improves the foundation model. It is that inference-time invariants recover most of the available gain, while weight-space compilation remains a separable research result whose predictive benefit is currently limited.
+Pillar~II shows that a contractive low-rank update can be serialized into dormant linear subspaces with near-exact reload parity, building on weight-compiled transformer constructions~\cite{zhang2026programasweights,lindner2023tracr,giannou2023looped} and evaluated against foundation-model baselines~\cite{cellgemma,gemma4,replogle,nadig,tahoe100m,esm2,string,cellsim}. On the full held-out split its effect is positive but small, and compiling external features through that bottleneck underperforms reading them out directly. The accurate summary is therefore not that one adapter uniformly improves the foundation model. It is that inference-time invariants recover most of the available gain, while weight-space compilation remains a separable research result whose predictive benefit is currently limited.
+
+\begin{thebibliography}{12}
+\small
+\bibitem{cellgemma} Google DeepMind. \emph{CellGemma-E4B model card}. Hugging Face, \url{https://huggingface.co/google/cellgemma-e4b}, 2026.
+\bibitem{gemma4} Gemma Team, Google DeepMind. \emph{Gemma 4 technical report}. \emph{arXiv preprint arXiv:2607.02770}, 2026.
+\bibitem{replogle} Replogle, J.~M. et al. Mapping information-rich genotype-phenotype landscapes with genome-scale Perturb-seq. \emph{Cell}, 185(14):2559--2575, 2022.
+\bibitem{nadig} Nadig, A. et al. Transcriptome-wide characterization of genetic perturbations across diverse human cell types. \emph{Nature Genetics}, 57(5):1228--1237, 2025.
+\bibitem{tahoe100m} Tahoe Bio / Vevo Therapeutics. \emph{Tahoe-100M: A Giga-Scale Single-Cell Perturbation Atlas}. \emph{Cell}, 189(19), 2026.
+\bibitem{esm2} Lin, Z. et al. Evolutionary-scale prediction of atomic-level protein structure with a language model. \emph{Science}, 379(6637):1123--1130, 2023.
+\bibitem{string} Szklarczyk, D. et al. The STRING database in 2023. \emph{Nucleic Acids Research}, 51(D1), 2023.
+\bibitem{zhang2026programasweights} Zhang, X. et al. Program-As-Weights: Compiling programs into neural network weights. \emph{arXiv preprint arXiv:2607.02512}, 2026.
+\bibitem{lindner2023tracr} Lindner, D. et al. Tracr: Compiled transformers as a laboratory for interpretability. In \emph{NeurIPS}, 36, 2023.
+\bibitem{giannou2023looped} Giannou, A. et al. Looped transformers as programmable computers. In \emph{ICML}, PMLR 202, 2023.
+\bibitem{cellsim} Roost, T. \emph{CellSim: An In-Weights Embedding Cell Simulator for CellGemma}. Companion paper, 2026 (\texttt{paper/cellsim.tex}).
+\end{thebibliography}
 
 \end{document}

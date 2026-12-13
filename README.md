@@ -211,9 +211,10 @@ cellgemma-plus/
 
 ---
 
-## License & Citation
+## License, Provenance & Citation
 
-Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). See [`CITATION.cff`](CITATION.cff) for the machine-readable citation (GitHub's "Cite this repository" button).
+- **Provenance:** Weight-compiled neural execution builds on prior literature including *Program-As-Weights* (Zhang et al., 2026, `arXiv:2607.02512`), *RASP* (Weiss et al., ICML 2021), *Tracr* (Lindner et al., NeurIPS 2023), *Learning Transformer Programs* (Friedman et al., NeurIPS 2023), and *Looped Transformers as Programmable Computers* (Giannou et al., ICML 2023). This repository's contribution is **zero-SGD, specification-first, fail-closed trace-gated simulator extraction and exact-replay compilation** from frozen foundation model weights (`google/cellgemma-e4b`).
+- **License:** Apache License 2.0 — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). See [`CITATION.cff`](CITATION.cff) for the machine-readable citation (GitHub's "Cite this repository" button).
 
 ```bibtex
 @software{roost2026cellgemmaplus,

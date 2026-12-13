@@ -1,5 +1,10 @@
 """Exact virtual-cell machine: NumPy is the specification, weights only replay it.
 
+Building on weight-compiled transformer execution (Zhang et al., 2026,
+arXiv:2607.02512; Lindner et al., 2023; Giannou et al., 2023), this module
+implements zero-SGD, specification-first, fail-closed trace-gated exact replay
+for extracted cellular dynamical operators.
+
 The linear reference obeys ``psi <- u0 + A @ psi``.  Richer references add
 first-order mass-action consumption and a bounded bilinear Hill interaction.
 One purpose-built pre-norm GeGLU block implements one linear map: RMSNorm is
@@ -9,7 +14,10 @@ projection.  The Hill quotient is a Newton reciprocal built from exact products.
 
 from __future__ import annotations
 
+import math
+import numbers
 from dataclasses import dataclass
+from decimal import Decimal
 
 import numpy as np
 import torch
@@ -18,6 +26,14 @@ import torch.nn.functional as F
 SPEC_RELATIVE_ERROR = 1e-2
 SPEC_CORRELATION = 0.99
 _SHIFT = 4.0
+
+
+def _validate_steps(steps: int) -> int:
+    if isinstance(steps, bool) or not isinstance(steps, (int, np.integer)):
+        raise ValueError(f"steps must be a positive integer, got {steps!r}")
+    if steps < 1:
+        raise ValueError("steps must be positive")
+    return int(steps)
 
 
 @dataclass(frozen=True)
@@ -31,31 +47,50 @@ class ReferenceCell:
     mass_action: np.ndarray | None = None
 
     def __post_init__(self) -> None:
-        operator = np.asarray(self.operator, dtype=np.float64)
-        readout = np.asarray(self.readout, dtype=np.float64)
+        operator = _require_real_array(self.operator, "operator")
+        readout = _require_real_array(self.readout, "readout")
         if operator.ndim != 2 or operator.shape[0] != operator.shape[1]:
             raise ValueError("operator must be square")
+        if operator.shape[0] == 0:
+            raise ValueError("operator dimension must be positive")
         if readout.ndim != 2 or readout.shape[1] != operator.shape[0]:
             raise ValueError("readout must map the regulatory state")
+        if readout.shape[0] == 0:
+            raise ValueError("readout must have at least one output")
         spectral = float(np.linalg.norm(operator, ord=2))
         if not np.isfinite(spectral) or spectral >= 1.0:
             raise ValueError(f"operator must be contractive, got spectral norm {spectral}")
         bilinear = None
         if self.bilinear is not None:
-            bilinear = np.asarray(self.bilinear, dtype=np.float64)
+            bilinear = _require_real_array(self.bilinear, "bilinear")
             expected = (operator.shape[0], operator.shape[0], operator.shape[0])
             if bilinear.shape != expected:
                 raise ValueError(f"bilinear interaction must have shape {expected}")
-        if self.hill_scale <= 0.0:
-            raise ValueError("hill_scale must be positive")
+            if not np.all(np.isfinite(bilinear)):
+                raise ValueError("bilinear interaction must be finite")
+        if isinstance(self.hill_scale, (bool, np.bool_)):
+            raise TypeError("hill_scale must be a real numeric value, got bool")
+        if isinstance(self.hill_scale, (complex, np.complexfloating)):
+            raise TypeError("hill_scale must be a real numeric value, got complex")
+        if not isinstance(self.hill_scale, (numbers.Real, Decimal)):
+            raise TypeError(
+                "hill_scale must be a real numeric value, got "
+                f"{type(self.hill_scale).__name__}"
+            )
+        hill_scale = float(self.hill_scale)
+        if not math.isfinite(hill_scale) or hill_scale <= 0.0:
+            raise ValueError("hill_scale must be finite and positive")
         mass_action = None
         if self.mass_action is not None:
-            mass_action = np.asarray(self.mass_action, dtype=np.float64)
+            mass_action = _require_real_array(self.mass_action, "mass_action")
             if mass_action.shape != (operator.shape[0],):
                 raise ValueError("mass-action rates must have one entry per coordinate")
+            if not np.all(np.isfinite(mass_action)):
+                raise ValueError("mass-action rates must be finite")
         object.__setattr__(self, "operator", operator)
         object.__setattr__(self, "readout", readout)
         object.__setattr__(self, "bilinear", bilinear)
+        object.__setattr__(self, "hill_scale", hill_scale)
         object.__setattr__(self, "mass_action", mass_action)
 
     @property
@@ -63,8 +98,20 @@ class ReferenceCell:
         return int(self.operator.shape[0])
 
     def step(self, state: np.ndarray, shock: np.ndarray) -> np.ndarray:
-        state = np.asarray(state, dtype=np.float64)
-        shock = np.asarray(shock, dtype=np.float64)
+        state = _require_real_array(state, "state")
+        shock = _require_real_array(shock, "shock")
+        if state.shape != (self.dimension,):
+            raise ValueError(
+                f"state must have shape ({self.dimension},), got {state.shape}"
+            )
+        if shock.shape != (self.dimension,):
+            raise ValueError(
+                f"shock must have shape ({self.dimension},), got {shock.shape}"
+            )
+        if not np.all(np.isfinite(state)):
+            raise ValueError("state must contain only finite values")
+        if not np.all(np.isfinite(shock)):
+            raise ValueError("shock must contain only finite values")
         updated = shock + self.operator @ state
         if self.mass_action is not None:
             # First-order consumption.  The rate is a coordinatewise multiplier.
@@ -76,10 +123,13 @@ class ReferenceCell:
         return updated
 
     def trace(self, shock: np.ndarray, steps: int, state: np.ndarray | None = None) -> np.ndarray:
-        if steps < 1:
-            raise ValueError("steps must be positive")
-        shock = np.asarray(shock, dtype=np.float64)
-        current = np.zeros(self.dimension, dtype=np.float64) if state is None else np.asarray(state, dtype=np.float64)
+        steps = _validate_steps(steps)
+        shock = _require_real_array(shock, "shock")
+        current = (
+            np.zeros(self.dimension, dtype=np.float64)
+            if state is None
+            else _require_real_array(state, "state")
+        )
         rows = [current]
         for _ in range(steps):
             current = self.step(current, shock)
@@ -87,7 +137,14 @@ class ReferenceCell:
         return np.stack(rows)
 
     def read(self, state: np.ndarray) -> np.ndarray:
-        return self.readout @ np.asarray(state, dtype=np.float64)
+        state = _require_real_array(state, "state")
+        if state.shape != (self.dimension,):
+            raise ValueError(
+                f"state must have shape ({self.dimension},), got {state.shape}"
+            )
+        if not np.all(np.isfinite(state)):
+            raise ValueError("state must contain only finite values")
+        return self.readout @ state
 
 
 def make_reference_cell(
@@ -100,10 +157,38 @@ def make_reference_cell(
     sparsity: float = 0.0,
 ) -> ReferenceCell:
     """Build a deterministic contractive specification.  This is not a GRN estimate."""
-    if not 0.0 < spectral_norm < 1.0:
+    if isinstance(dimension, bool) or not isinstance(dimension, (int, np.integer)):
+        raise ValueError(f"dimension must be a positive integer, got {dimension!r}")
+    if isinstance(outputs, bool) or not isinstance(outputs, (int, np.integer)):
+        raise ValueError(f"outputs must be a positive integer, got {outputs!r}")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    if dimension <= 0:
+        raise ValueError(f"dimension must be positive, got {dimension}")
+    if outputs <= 0:
+        raise ValueError(f"outputs must be positive, got {outputs}")
+    if seed < 0:
+        raise ValueError(f"seed must be a non-negative integer, got {seed}")
+    def _real(name: str, value) -> float:
+        if isinstance(value, (bool, np.bool_)):
+            raise TypeError(f"{name} must be a real numeric value, got bool")
+        if isinstance(value, (complex, np.complexfloating)):
+            raise TypeError(f"{name} must be a real numeric value, got complex")
+        if not isinstance(value, (numbers.Real, Decimal)):
+            raise TypeError(
+                f"{name} must be a real numeric value, got {type(value).__name__}"
+            )
+        return float(value)
+
+    spectral_norm = _real("spectral_norm", spectral_norm)
+    sparsity = _real("sparsity", sparsity)
+    bilinear_scale = _real("bilinear_scale", bilinear_scale)
+    if not math.isfinite(spectral_norm) or not 0.0 < spectral_norm < 1.0:
         raise ValueError("spectral_norm must lie in (0, 1)")
-    if not 0.0 <= sparsity < 1.0:
+    if not math.isfinite(sparsity) or not 0.0 <= sparsity < 1.0:
         raise ValueError("sparsity must lie in [0, 1)")
+    if not math.isfinite(bilinear_scale) or bilinear_scale < 0.0:
+        raise ValueError("bilinear_scale must be finite and non-negative")
     rng = np.random.default_rng(seed)
     raw = rng.normal(size=(dimension, dimension))
     if sparsity:
@@ -120,14 +205,61 @@ def make_reference_cell(
     return ReferenceCell(raw, readout, bilinear=bilinear, hill_scale=hill_scale)
 
 
+def _require_real_array(value, label: str) -> np.ndarray:
+    if isinstance(value, (str, bytes)) or value is None:
+        raise TypeError(f"{label} must be a real numeric array, got {type(value).__name__}")
+    try:
+        arr = np.asarray(value)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(
+            f"{label} must be a real numeric array, got {type(value).__name__}"
+        ) from exc
+    if arr.dtype == object:
+        flat = arr.reshape(-1)
+        if flat.size and all(
+            isinstance(v, (numbers.Real, Decimal))
+            and not isinstance(v, (bool, np.bool_))
+            for v in flat
+        ):
+            arr = np.array([float(v) for v in flat], dtype=np.float64).reshape(arr.shape)
+        else:
+            raise TypeError(f"{label} must be real-valued, got complex/object values")
+    elif np.issubdtype(arr.dtype, np.complexfloating):
+        raise TypeError(f"{label} must be real-valued, got complex dtype")
+    if np.issubdtype(arr.dtype, np.bool_) or not np.issubdtype(arr.dtype, np.number):
+        raise TypeError(f"{label} must be a real numeric array, got dtype {arr.dtype}")
+    return arr.astype(np.float64, copy=False)
+
+
+def _require_positive_shift(value, name: str = "shift") -> float:
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{name} must be a real numeric value, got bool")
+    if isinstance(value, (complex, np.complexfloating)):
+        raise TypeError(f"{name} must be a real numeric value, got complex")
+    if not isinstance(value, (numbers.Real, Decimal)):
+        raise TypeError(
+            f"{name} must be a real numeric value, got {type(value).__name__}"
+        )
+    shift = float(value)
+    if not math.isfinite(shift) or shift <= 0.0:
+        raise ValueError("shift must be finite and positive")
+    return shift
+
+
 def trace_errors(reference: np.ndarray, candidate: np.ndarray) -> dict[str, float]:
     """Compare traces including step zero.  Both arrays have shape ``(steps + 1, dimension)``."""
-    left = np.asarray(reference, dtype=np.float64)
-    right = np.asarray(candidate, dtype=np.float64)
+    left = _require_real_array(reference, "reference trace")
+    right = _require_real_array(candidate, "candidate trace")
     if left.shape != right.shape:
         raise ValueError(f"trace shapes differ: {left.shape} vs {right.shape}")
+    if left.ndim != 2:
+        raise ValueError(f"traces must be 2-D, got shape {left.shape}")
     if left.shape[0] < 2:
         raise ValueError("a trace must contain the initial state and one update")
+    if not np.all(np.isfinite(left)):
+        raise ValueError("reference trace must contain only finite values")
+    if not np.all(np.isfinite(right)):
+        raise ValueError("candidate trace must contain only finite values")
     delta = right - left
     denominator = np.linalg.norm(left[1:])
     relative = float(np.linalg.norm(delta[1:]) / max(denominator, 1e-12))
@@ -142,7 +274,31 @@ def trace_errors(reference: np.ndarray, candidate: np.ndarray) -> dict[str, floa
 
 
 def passes_trace_spec(errors: dict[str, float]) -> bool:
-    return errors["relative_error"] < SPEC_RELATIVE_ERROR and errors["correlation"] >= SPEC_CORRELATION
+    if not isinstance(errors, dict):
+        raise ValueError(f"errors must be a dict of trace metrics, got {type(errors).__name__}")
+    missing = [key for key in ("relative_error", "correlation") if key not in errors]
+    if missing:
+        raise ValueError(f"errors is missing required trace metrics: {missing}")
+    def _metric(name: str) -> float:
+        value = errors[name]
+        if isinstance(value, (bool, np.bool_)):
+            raise TypeError(f"trace metric {name!r} must be a real numeric value, got bool")
+        if isinstance(value, (complex, np.complexfloating)):
+            raise TypeError(
+                f"trace metric {name!r} must be a real numeric value, got complex"
+            )
+        if not isinstance(value, (numbers.Real, Decimal)):
+            raise TypeError(
+                f"trace metric {name!r} must be a real numeric value, got "
+                f"{type(value).__name__}"
+            )
+        return float(value)
+
+    relative_error = _metric("relative_error")
+    correlation = _metric("correlation")
+    if not math.isfinite(relative_error) or not math.isfinite(correlation):
+        raise ValueError("trace metrics must be finite")
+    return relative_error < SPEC_RELATIVE_ERROR and correlation >= SPEC_CORRELATION
 
 
 class HillTransitionBlock(torch.nn.Module):
@@ -155,12 +311,19 @@ class HillTransitionBlock(torch.nn.Module):
 
     def __init__(self, left: np.ndarray, right: np.ndarray, shift: float = _SHIFT) -> None:
         super().__init__()
-        left = np.asarray(left, dtype=np.float64)
-        right = np.asarray(right, dtype=np.float64)
+        left = _require_real_array(left, "left factor")
+        right = _require_real_array(right, "right factor")
         if left.shape != right.shape or left.ndim != 1:
             raise ValueError("left and right factors must be vectors of equal length")
+        if left.shape[0] == 0:
+            raise ValueError("left and right factors must be non-empty")
+        if not np.all(np.isfinite(left)):
+            raise ValueError("left factor must contain only finite values")
+        if not np.all(np.isfinite(right)):
+            raise ValueError("right factor must contain only finite values")
+        shift = _require_positive_shift(shift)
         self.dimension = int(left.shape[0])
-        self.shift = float(shift)
+        self.shift = shift
         hidden = self.dimension * 2
         self.norm = torch.nn.RMSNorm(hidden, eps=1e-6)
         self.gate_proj = torch.nn.Linear(hidden, 1, bias=True)
@@ -192,11 +355,12 @@ class ExactTransitionBlock(torch.nn.Module):
 
     def __init__(self, cell: ReferenceCell, shift: float = _SHIFT) -> None:
         super().__init__()
-        if shift <= 0.0:
-            raise ValueError("shift must be positive")
+        if not isinstance(cell, ReferenceCell):
+            raise TypeError(f"cell must be a ReferenceCell, got {type(cell).__name__}")
+        shift = _require_positive_shift(shift)
         dimension = cell.dimension
         self.dimension = dimension
-        self.shift = float(shift)
+        self.shift = shift
         self.hidden = dimension * 2
 
         self.norm = torch.nn.RMSNorm(self.hidden, eps=1e-6)
@@ -241,6 +405,20 @@ class ExactTransitionBlock(torch.nn.Module):
         return state + residual
 
 
+def _require_real_tensor(value, label: str) -> torch.Tensor:
+    if not isinstance(value, torch.Tensor):
+        raise TypeError(f"{label} must be a torch.Tensor, got {type(value).__name__}")
+    if value.dtype == torch.bool:
+        raise TypeError(f"{label} must be real-valued, got bool dtype")
+    if value.is_complex():
+        raise TypeError(f"{label} must be real-valued, got complex dtype")
+    if not value.is_floating_point():
+        raise TypeError(f"{label} must be a real floating-point tensor, got dtype {value.dtype}")
+    if not torch.isfinite(value).all():
+        raise ValueError(f"{label} must contain only finite values")
+    return value.to(torch.float32) if value.dtype != torch.float32 else value
+
+
 @torch.no_grad()
 def replay_block(
     block: ExactTransitionBlock,
@@ -249,8 +427,12 @@ def replay_block(
     state: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Apply one compiled transition without binding the shock as ``self``."""
-    if steps < 1:
-        raise ValueError("steps must be positive")
+    if not isinstance(block, ExactTransitionBlock):
+        raise TypeError(f"block must be an ExactTransitionBlock, got {type(block).__name__}")
+    steps = _validate_steps(steps)
+    shock = _require_real_tensor(shock, "shock")
+    if state is not None:
+        state = _require_real_tensor(state, "state")
     current = torch.zeros_like(shock) if state is None else state
     rows = [current]
     for _ in range(steps):
@@ -264,10 +446,16 @@ class BilinearHillBlock(torch.nn.Module):
 
     def __init__(self, left_factors: np.ndarray, right_factors: np.ndarray) -> None:
         super().__init__()
-        left_factors = np.asarray(left_factors, dtype=np.float64)
-        right_factors = np.asarray(right_factors, dtype=np.float64)
+        left_factors = _require_real_array(left_factors, "left factors")
+        right_factors = _require_real_array(right_factors, "right factors")
         if left_factors.shape != right_factors.shape or left_factors.ndim != 2:
             raise ValueError("factors must have shape (factors, dimension)")
+        if left_factors.shape[0] == 0 or left_factors.shape[1] == 0:
+            raise ValueError("factors must be non-empty")
+        if not np.all(np.isfinite(left_factors)):
+            raise ValueError("left factors must contain only finite values")
+        if not np.all(np.isfinite(right_factors)):
+            raise ValueError("right factors must contain only finite values")
         self.factors = torch.nn.ModuleList(
             HillTransitionBlock(left, right)
             for left, right in zip(left_factors, right_factors, strict=True)
@@ -280,16 +468,31 @@ class BilinearHillBlock(torch.nn.Module):
         return total
 
 
+def _validate_verifier_states(states: np.ndarray, dimension: int) -> np.ndarray:
+    states = _require_real_array(states, "states")
+    if states.ndim != 2:
+        raise ValueError(f"states must be 2-D, got shape {states.shape}")
+    if states.shape[0] == 0:
+        raise ValueError("states must contain at least one row to verify")
+    if states.shape[1] != dimension:
+        raise ValueError(
+            f"states must have shape (n, {dimension}), got {states.shape}"
+        )
+    if not np.all(np.isfinite(states)):
+        raise ValueError("states must contain only finite values")
+    return states
+
+
 def verify_hill_factor(
     left: np.ndarray,
     right: np.ndarray,
     states: np.ndarray,
 ) -> list[float]:
     """Return the maximum absolute error for each compiled rank-one Hill update."""
-    left = np.asarray(left, dtype=np.float64)
-    right = np.asarray(right, dtype=np.float64)
-    states = np.asarray(states, dtype=np.float64)
+    left = _require_real_array(left, "left factor")
+    right = _require_real_array(right, "right factor")
     block = HillTransitionBlock(left, right)
+    states = _validate_verifier_states(states, block.dimension)
     errors: list[float] = []
     for state in states:
         reference = left * float(np.dot(right, state) ** 2)
@@ -304,11 +507,11 @@ def verify_bilinear_hill(
     states: np.ndarray,
 ) -> list[float]:
     """Compare a complete factorized Hill block with its NumPy tensor contraction."""
-    left_factors = np.asarray(left_factors, dtype=np.float64)
-    right_factors = np.asarray(right_factors, dtype=np.float64)
-    states = np.asarray(states, dtype=np.float64)
-    bilinear = np.einsum("fi,fj,fk->ijk", left_factors, right_factors, right_factors)
+    left_factors = _require_real_array(left_factors, "left_factors")
+    right_factors = _require_real_array(right_factors, "right_factors")
     block = BilinearHillBlock(left_factors, right_factors)
+    states = _validate_verifier_states(states, int(left_factors.shape[1]))
+    bilinear = np.einsum("fi,fj,fk->ijk", left_factors, right_factors, right_factors)
     errors: list[float] = []
     for state in states:
         reference = np.einsum("ijk,j,k->i", bilinear, state, state)
@@ -327,6 +530,8 @@ class CompositeHillMachine(torch.nn.Module):
         right_factors: np.ndarray,
     ) -> None:
         super().__init__()
+        if not isinstance(cell, ReferenceCell):
+            raise TypeError(f"cell must be a ReferenceCell, got {type(cell).__name__}")
         expected = np.einsum("fi,fj,fk->ijk", left_factors, right_factors, right_factors)
         if cell.bilinear is None or not np.allclose(cell.bilinear, expected):
             raise ValueError("compiled Hill factors must reproduce the specified bilinear")
@@ -350,7 +555,13 @@ def verify_composite_trace(
     steps: int = 5,
 ) -> list[dict[str, float]]:
     """Replay the full linear-plus-Hill specification through compiled blocks."""
-    shocks = np.asarray(shocks, dtype=np.float64)
+    if not isinstance(cell, ReferenceCell):
+        raise TypeError(f"cell must be a ReferenceCell, got {type(cell).__name__}")
+    shocks = _require_real_array(shocks, "shocks")
+    if shocks.ndim != 2 or shocks.shape[1] != cell.dimension:
+        raise ValueError("shocks must have shape (n, regulatory dimension)")
+    if shocks.shape[0] == 0:
+        raise ValueError("shocks must contain at least one row to verify")
     bilinear = np.einsum("fi,fj,fk->ijk", left_factors, right_factors, right_factors)
     specified = ReferenceCell(
         cell.operator,
@@ -387,12 +598,17 @@ class ExactReadout(torch.nn.Module):
 
     def __init__(self, readout: np.ndarray, shift: float = _SHIFT) -> None:
         super().__init__()
-        readout = np.asarray(readout, dtype=np.float64)
+        readout = _require_real_array(readout, "readout")
         if readout.ndim != 2:
             raise ValueError("readout must be a matrix")
+        if readout.shape[0] == 0 or readout.shape[1] == 0:
+            raise ValueError("readout must be non-empty")
+        if not np.all(np.isfinite(readout)):
+            raise ValueError("readout must contain only finite values")
+        shift = _require_positive_shift(shift)
         self.outputs = int(readout.shape[0])
         self.dimension = int(readout.shape[1])
-        self.shift = float(shift)
+        self.shift = shift
         self.norm = torch.nn.RMSNorm(self.dimension, eps=1e-6)
         self.gate_proj = torch.nn.Linear(self.dimension, self.outputs, bias=True)
         self.up_proj = torch.nn.Linear(self.dimension, self.outputs, bias=False)
@@ -417,11 +633,16 @@ class MassActionBlock(torch.nn.Module):
 
     def __init__(self, rates: np.ndarray, shift: float = _SHIFT) -> None:
         super().__init__()
-        rates = np.asarray(rates, dtype=np.float64)
+        rates = _require_real_array(rates, "rates")
         if rates.ndim != 1:
             raise ValueError("rates must be a vector")
+        if rates.shape[0] == 0:
+            raise ValueError("rates must be non-empty")
+        if not np.all(np.isfinite(rates)):
+            raise ValueError("rates must contain only finite values")
+        shift = _require_positive_shift(shift)
         self.dimension = int(rates.shape[0])
-        self.shift = float(shift)
+        self.shift = shift
         self.norm = torch.nn.RMSNorm(self.dimension, eps=1e-6)
         self.gate_proj = torch.nn.Linear(self.dimension, self.dimension, bias=True)
         self.up_proj = torch.nn.Linear(self.dimension, self.dimension, bias=False)
@@ -478,8 +699,25 @@ class BoundedHillQuotient(torch.nn.Module):
 
     def __init__(self, scale: float = 1.0, iterations: int = 6, seeds: int = 46) -> None:
         super().__init__()
-        if scale <= 0.0:
-            raise ValueError("scale must be positive")
+        if isinstance(scale, (bool, np.bool_)):
+            raise TypeError("scale must be a real numeric value, got bool")
+        if isinstance(scale, (complex, np.complexfloating)):
+            raise TypeError("scale must be a real numeric value, got complex")
+        if not isinstance(scale, (numbers.Real, Decimal)):
+            raise TypeError(
+                f"scale must be a real numeric value, got {type(scale).__name__}"
+            )
+        scale = float(scale)
+        if not math.isfinite(scale) or scale <= 0.0:
+            raise ValueError("scale must be finite and positive")
+        if isinstance(iterations, bool) or not isinstance(iterations, (int, np.integer)):
+            raise ValueError(f"iterations must be a positive integer, got {iterations!r}")
+        if isinstance(seeds, bool) or not isinstance(seeds, (int, np.integer)):
+            raise ValueError(f"seeds must be a positive integer, got {seeds!r}")
+        if iterations < 1:
+            raise ValueError("iterations must be a positive integer")
+        if seeds < 1:
+            raise ValueError("seeds must be a positive integer")
         self.scale = float(scale)
         self.iterations = int(iterations)
         self.seed_count = int(seeds)
@@ -509,9 +747,9 @@ class BoundedHillQuotient(torch.nn.Module):
 
 def verify_readout(readout: np.ndarray, states: np.ndarray) -> list[float]:
     """Compare the compiled readout with its NumPy matrix product."""
-    readout = np.asarray(readout, dtype=np.float64)
-    states = np.asarray(states, dtype=np.float64)
+    readout = _require_real_array(readout, "readout")
     block = ExactReadout(readout)
+    states = _validate_verifier_states(states, block.dimension)
     errors: list[float] = []
     for state in states:
         reference = readout @ state
@@ -522,9 +760,9 @@ def verify_readout(readout: np.ndarray, states: np.ndarray) -> list[float]:
 
 def verify_mass_action(rates: np.ndarray, states: np.ndarray) -> list[float]:
     """Compare compiled first-order consumption with NumPy."""
-    rates = np.asarray(rates, dtype=np.float64)
-    states = np.asarray(states, dtype=np.float64)
+    rates = _require_real_array(rates, "rates")
     block = MassActionBlock(rates)
+    states = _validate_verifier_states(states, block.dimension)
     errors: list[float] = []
     for state in states:
         reference = rates * state
@@ -535,9 +773,14 @@ def verify_mass_action(rates: np.ndarray, states: np.ndarray) -> list[float]:
 
 def verify_hill_quotient(values: np.ndarray, scale: float = 1.0) -> list[float]:
     """Compare the compiled bounded quotient with the NumPy specification."""
-    values = np.asarray(values, dtype=np.float64)
-    reference = values / (scale + values * values)
-    compiled = BoundedHillQuotient(scale)(torch.from_numpy(values.astype(np.float32)))
+    values = _require_real_array(values, "values")
+    block = BoundedHillQuotient(scale)
+    if values.size == 0:
+        raise ValueError("values must contain at least one element to verify")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("values must contain only finite values")
+    reference = values / (block.scale + values * values)
+    compiled = block(torch.from_numpy(values.astype(np.float32)))
     compiled = compiled.detach().cpu().numpy()
     return [float(np.max(np.abs(compiled - reference)))]
 
@@ -554,12 +797,17 @@ def factorize_bilinear(
     seeded init. Returns ``(left_factors, right_factors)``, shapes ``(rank, dim)``.
     Callers must check the achieved relative error (``CompiledCell`` does).
     """
-    B = np.asarray(bilinear, dtype=np.float64)
+    B = _require_real_array(bilinear, "bilinear tensor")
     if B.ndim != 3 or B.shape[0] != B.shape[1] or B.shape[1] != B.shape[2]:
         raise ValueError("bilinear tensor must be cubic")
+    if not np.all(np.isfinite(B)):
+        raise ValueError("bilinear tensor must contain only finite values")
     dim = B.shape[0]
+    if isinstance(rank, bool) or not isinstance(rank, (int, np.integer)):
+        raise ValueError(f"rank must be an integer, got {rank!r}")
     if rank < 1 or rank > dim * dim:
         raise ValueError("rank must lie in [1, dim^2]")
+    rank = int(rank)
     rng = np.random.default_rng(0)
     L = rng.normal(scale=0.3, size=(rank, dim))
     R = rng.normal(scale=0.3, size=(rank, dim))
@@ -589,6 +837,8 @@ class LinearMassActionMachine(torch.nn.Module):
 
     def __init__(self, cell: ReferenceCell) -> None:
         super().__init__()
+        if not isinstance(cell, ReferenceCell):
+            raise TypeError(f"cell must be a ReferenceCell, got {type(cell).__name__}")
         if cell.bilinear is not None:
             raise ValueError("LinearMassActionMachine takes no bilinear term")
         self.linear = ExactTransitionBlock(ReferenceCell(cell.operator, cell.readout))
@@ -620,6 +870,29 @@ class CompiledCell(torch.nn.Module):
         factor_tol: float = 1e-3,
     ) -> None:
         super().__init__()
+        if not isinstance(cell, ReferenceCell):
+            raise TypeError(f"cell must be a ReferenceCell, got {type(cell).__name__}")
+        if hill_rank is not None:
+            if isinstance(hill_rank, (bool, np.bool_)) or not isinstance(
+                hill_rank, (int, np.integer)
+            ):
+                raise TypeError(
+                    f"hill_rank must be an integer or None, got {type(hill_rank).__name__}"
+                )
+            if int(hill_rank) < 1:
+                raise ValueError(f"hill_rank must be positive, got {int(hill_rank)}")
+            hill_rank = int(hill_rank)
+        if isinstance(factor_tol, (bool, np.bool_)):
+            raise TypeError("factor_tol must be a real numeric value, got bool")
+        if isinstance(factor_tol, (complex, np.complexfloating)):
+            raise TypeError("factor_tol must be a real numeric value, got complex")
+        if not isinstance(factor_tol, (numbers.Real, Decimal)):
+            raise TypeError(
+                f"factor_tol must be a real numeric value, got {type(factor_tol).__name__}"
+            )
+        factor_tol = float(factor_tol)
+        if not math.isfinite(factor_tol) or factor_tol < 0.0:
+            raise ValueError(f"factor_tol must be finite and non-negative, got {factor_tol!r}")
         self.cell = cell
         self.dimension = cell.dimension
         if cell.bilinear is not None:
@@ -647,8 +920,10 @@ class CompiledCell(torch.nn.Module):
 
     @torch.no_grad()
     def replay(self, shock: torch.Tensor, steps: int, state: torch.Tensor | None = None) -> torch.Tensor:
-        if steps < 1:
-            raise ValueError("steps must be positive")
+        steps = _validate_steps(steps)
+        shock = _require_real_tensor(shock, "shock")
+        if state is not None:
+            state = _require_real_tensor(state, "state")
         current = torch.zeros_like(shock) if state is None else state
         rows = [current]
         for _ in range(steps):
@@ -658,9 +933,11 @@ class CompiledCell(torch.nn.Module):
 
     def verify(self, shocks: np.ndarray, steps: int = 5) -> list[dict[str, float]]:
         """Trace-gate: NumPy specification vs compiled machine on random shocks."""
-        shocks = np.asarray(shocks, dtype=np.float64)
+        shocks = _require_real_array(shocks, "shocks")
         if shocks.ndim != 2 or shocks.shape[1] != self.dimension:
             raise ValueError("shocks must have shape (n, regulatory dimension)")
+        if shocks.shape[0] == 0:
+            raise ValueError("shocks must contain at least one row to verify")
         self.eval()
         reports: list[dict[str, float]] = []
         for shock in shocks:
@@ -671,7 +948,14 @@ class CompiledCell(torch.nn.Module):
 
     def steady_state(self, shock: np.ndarray, steps: int = 100) -> np.ndarray:
         """Fixed point under ``shock`` via compiled replay (gate first, caller-side)."""
-        shock_t = torch.from_numpy(np.asarray(shock, dtype=np.float32))
+        shock_arr = _require_real_array(shock, "shock")
+        if shock_arr.ndim != 1 or shock_arr.shape[0] != self.dimension:
+            raise ValueError(
+                f"shock must have shape ({self.dimension},), got {shock_arr.shape}"
+            )
+        if not np.all(np.isfinite(shock_arr)):
+            raise ValueError("shock must contain only finite values")
+        shock_t = torch.from_numpy(shock_arr.astype(np.float32))
         with torch.no_grad():
             trace = self.replay(shock_t, steps)
         return trace[-1].cpu().numpy().astype(np.float64)
@@ -684,9 +968,18 @@ def verify_transition(
     block: ExactTransitionBlock | None = None,
 ) -> list[dict[str, float]]:
     """Replay every shock and return its trace error.  Callers decide whether biology may proceed."""
-    shocks = np.asarray(shocks, dtype=np.float64)
+    if not isinstance(cell, ReferenceCell):
+        raise TypeError(f"cell must be a ReferenceCell, got {type(cell).__name__}")
+    shocks = _require_real_array(shocks, "shocks")
     if shocks.ndim != 2 or shocks.shape[1] != cell.dimension:
         raise ValueError("shocks must have shape (n, regulatory dimension)")
+    if shocks.shape[0] == 0:
+        raise ValueError("shocks must contain at least one row to verify")
+    if block is not None and not isinstance(block, ExactTransitionBlock):
+        raise TypeError(
+            "block must be an ExactTransitionBlock or None, got "
+            f"{type(block).__name__}"
+        )
     machine = ExactTransitionBlock(cell) if block is None else block
     machine.eval()
     reports: list[dict[str, float]] = []
