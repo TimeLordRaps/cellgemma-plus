@@ -66,7 +66,7 @@ not absolute expression, which is dominated by genes that do not respond.
 
 \texttt{google/cellgemma-e4b} (\texttt{CellGemma}) casts perturbation prediction as autoregressive generation of signed gene tokens, which a dataset-specific \texttt{ExpressionDecoder} converts into a residual expression change around a dataset-wide mean shift. Our companion paper (\texttt{CellGemma+}) found that, under $512$- and $2048$-token generation caps that are shorter than the model card's recommended $8192$, this generation can trail the mean-shift baseline it is meant to improve upon, and that inference-time additions (a grammar-constrained decoder, shrinkage, and a target prior) recover part of the gap. That work left a deeper question open: \emph{can the model simulate a cell at all, or does it merely sample plausible-looking tokens?}
 
-This paper pursues the constructive version of that question. Rather than asking the checkpoint to \emph{describe} a perturbation response in text, we ask whether its weights already encode a regulatory operator that can be \emph{executed}. We build the system in a fixed order, borrowed from exact-compilation practice. The order is the argument: each step makes the next one interpretable.
+This paper pursues the constructive version of that question. Rather than asking the checkpoint to \emph{describe} a perturbation response in text, we ask whether its weights already encode a regulatory operator that can be \emph{extracted} and \emph{executed}. Building on the weight-compilation (\emph{Program-As-Weights}) tradition of RASP~\cite{weiss2021rasp}, Tracr~\cite{lindner2023tracr}, looped programmable transformers~\cite{giannou2023looped}, and analog neural computation~\cite{siegelmann1995}---which compile human-specified algorithms into neural weights---we contribute the inverse empirical step: \emph{zero-SGD simulator extraction from frozen foundation model weights}. We build the system in a fixed order, borrowed from exact-compilation practice. The order is the argument: each step makes the next one interpretable.
 
 \begin{enumerate}
   \item \textbf{Reference first.} A NumPy simulator defines the dynamics: a regulatory state $\psi$ (one number per gene), a contractive operator $A$ (a matrix describing how each gene's level feeds into the others), and the update $\psi \leftarrow u_0 + A\psi$ (the new state equals a constant input plus the operator applied to the old state). NumPy is the specification: it is the single place where the dynamics are defined, and it is easy to read and to check by hand. \emph{Why first:} if we defined the dynamics inside a neural network, we could not tell a modelling choice from a bug in the network.
@@ -292,8 +292,16 @@ All experiments are scripts in the \texttt{cellgemma-plus} repository, run again
 GPU runs require a CUDA-capable Python (the default system Python is CPU-only torch); on this machine: \texttt{C:\textbackslash Users\textbackslash tyler\textbackslash miniforge3\textbackslash python.exe} with \texttt{PYTHONPATH} set to the repo \texttt{src/}. Test suite: \texttt{python -m pytest tests/ -q} (51 passed), including \texttt{test\_spectral\_cap\_binds\_as\_specified}.
 
 \section*{References}
-\begin{thebibliography}{9}
+\begin{thebibliography}{15}
 \small
+\bibitem{weiss2021rasp} Weiss, G., Goldberg, Y., and Yahav, E. Thinking like transformers. In \emph{Proceedings of the 38th International Conference on Machine Learning (ICML)}, PMLR 139, pp.~11080--11090, 2021. Introduces RASP, the domain-specific sequence-processing language underlying transformer weight compilation.
+
+\bibitem{lindner2023tracr} Lindner, D., Kram\'ar, J., Farquhar, S., Rahtz, M., McGrath, T., and Mikulik, V. Tracr: Compiled transformers as a laboratory for interpretability. In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 36, 2023. Compiles RASP programs directly into transformer weights.
+
+\bibitem{giannou2023looped} Giannou, A., Rajput, S., Sohn, J.-Y., Lee, K., Lee, J.~D., and Papailiopoulos, D. Looped transformers as programmable computers. In \emph{Proceedings of the 40th International Conference on Machine Learning (ICML)}, PMLR 202, pp.~11398--11442, 2023. Analytically constructs transformer block weights to execute iterative linear-algebra and algorithmic loops.
+
+\bibitem{siegelmann1995} Siegelmann, H.~T. and Sontag, E.~D. On the computational power of neural nets. \emph{Journal of Computer and System Sciences}, 50(1):132--150, 1995. Classical universality of fixed-weight recurrent neural networks.
+
 \bibitem{cellgemma} Google DeepMind. \emph{CellGemma-E4B model card} (revision 6212145). Hugging Face, 2026. \url{https://huggingface.co/google/cellgemma-e4b}. Documents the pseudobulk preprocessing pipeline (raw counts $\to$ protein-coding subset $\to$ library-size normalization $\to$ \texttt{log1p}) used for conditioning throughout this work.
 
 \bibitem{replogle} Replogle, J.~M. et al. Mapping information-rich genotype-phenotype landscapes with genome-scale Perturb-seq. \emph{Cell} 185(14), 2022. Genome-scale CRISPRi screens in K562 and RPE1; the PIE Replogle preprocessing (\texttt{delta\_p}, \texttt{ctrl\_means}) used here derives from this resource.
