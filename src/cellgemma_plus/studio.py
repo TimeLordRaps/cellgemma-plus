@@ -6,22 +6,27 @@ import argparse
 import functools
 import ipaddress
 import json
+import math
 import mimetypes
+import numbers
 import os
 import sys
 import threading
 import time
 import warnings
 import webbrowser
+from decimal import Decimal
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Mapping, Sequence
 from urllib.parse import urlparse
 
+import numpy as np
 import torch
 
-from .assets import build_pseudobulk_control, load_control_sample
+from .assets import build_pseudobulk_control
 from .fsm import CellGemmaPlusEngine
 from .types import (
     ClinicalPerturbation,
@@ -29,7 +34,6 @@ from .types import (
     SmallMoleculePerturbation,
 )
 from .viz import (
-    export_observatory_html,
     load_showcase_data,
     render_biophysical_curve_svg,
     render_comparison_svg,
@@ -41,6 +45,47 @@ from .viz import (
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
+
+
+def _require_real_number(value: Any, name: str) -> float:
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{name} must be a real numeric value, got bool")
+    if isinstance(value, (complex, np.complexfloating)):
+        raise TypeError(f"{name} must be a real numeric value, got complex")
+    if not isinstance(value, (numbers.Real, Decimal)):
+        raise TypeError(
+            f"{name} must be a real numeric value, got {type(value).__name__}"
+        )
+    return float(value)
+
+
+def _require_request_mapping(req: Any, name: str = "req") -> Mapping[str, Any]:
+    if not isinstance(req, Mapping):
+        raise TypeError(f"{name} must be a mapping, got {type(req).__name__}")
+    return req
+
+
+def _require_request_string(value: Any, name: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string, got {type(value).__name__}")
+    return value
+
+
+def _require_nonempty_request_string(value: Any, name: str) -> str:
+    value = _require_request_string(value, name)
+    if not value.strip():
+        raise ValueError(f"{name} must be non-empty")
+    return value
+
+
+def _require_integer(value: Any, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)):
+        raise TypeError(f"{name} must be an integer, got bool")
+    if isinstance(value, (complex, np.complexfloating)):
+        raise TypeError(f"{name} must be an integer, got complex")
+    if not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be an integer, got {type(value).__name__}")
+    return int(value)
 
 
 class _PayloadTooLargeError(ValueError):
@@ -80,7 +125,7 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
-def _parse_host_header(raw_host: str) -> Optional[Tuple[str, Optional[int]]]:
+def _parse_host_header(raw_host: str) -> tuple[str, int | None] | None:
     val = str(raw_host or "").strip()
     if not val:
         return None
@@ -109,25 +154,42 @@ class StudioAppState:
     def __init__(
         self,
         *,
-        model_dir: Optional[str | Path] = None,
+        model_dir: str | Path | None = None,
         dtype: str = "bfloat16",
         allow_cpu: bool = True,
-        showcase_override: Optional[Dict[str, Any]] = None,
+        showcase_override: dict[str, Any] | None = None,
         max_request_bytes: int = MAX_REQUEST_BYTES,
         bind_host: str = "127.0.0.1",
         bound_port: int = 8765,
     ) -> None:
+        if model_dir is not None and not isinstance(model_dir, (str, Path)):
+            raise TypeError(f"model_dir must be a str or Path, got {type(model_dir).__name__}")
+        if isinstance(model_dir, str) and not model_dir.strip():
+            raise ValueError("model_dir must be non-empty")
+        if not isinstance(dtype, str):
+            raise TypeError(f"dtype must be a string, got {type(dtype).__name__}")
+        if dtype not in ("bfloat16", "float16", "float32"):
+            raise ValueError(f"dtype must be one of 'bfloat16', 'float16', 'float32', got {dtype!r}")
+        if showcase_override is not None and not isinstance(showcase_override, Mapping):
+            raise TypeError(f"showcase_override must be a mapping or None, got {type(showcase_override).__name__}")
+        if not isinstance(allow_cpu, bool):
+            raise TypeError(f"allow_cpu must be a bool, got {type(allow_cpu).__name__}")
+        if not isinstance(bind_host, str):
+            raise TypeError(f"bind_host must be a string, got {type(bind_host).__name__}")
+        port = _require_integer(bound_port, "bound_port")
+        if not 0 <= port <= 65535:
+            raise ValueError(f"bound_port must lie in [0, 65535], got {port}")
         self.model_dir = Path(model_dir) if model_dir is not None else None
         self.dtype = dtype
         self.allow_cpu = allow_cpu
-        self.max_request_bytes = max(1, int(max_request_bytes))
-        self.bind_host = str(bind_host)
-        self.bound_port = int(bound_port)
+        self.max_request_bytes = max(1, _require_integer(max_request_bytes, "max_request_bytes"))
+        self.bind_host = bind_host
+        self.bound_port = port
         self._lock = threading.Lock()
-        self._engine: Optional[CellGemmaPlusEngine] = None
-        self._data: Dict[str, Any] = showcase_override if showcase_override is not None else load_showcase_data()
+        self._engine: CellGemmaPlusEngine | None = None
+        self._data: dict[str, Any] = showcase_override if showcase_override is not None else load_showcase_data()
 
-    def status_payload(self) -> Dict[str, Any]:
+    def status_payload(self) -> dict[str, Any]:
         model_ready = bool(self.model_dir is not None and self.model_dir.exists())
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
         return {
@@ -149,26 +211,37 @@ class StudioAppState:
             )
         return self._engine
 
-    def run_live_prediction(self, req: Mapping[str, Any]) -> Dict[str, Any]:
-        dataset = str(req.get("dataset", "k562")).strip().lower()
-        kind = str(req.get("kind", "knockdown")).strip().lower()
-        k = max(1, min(8, int(req.get("k", 4))))
-        max_new_tokens = max(32, min(4096, int(req.get("max_new_tokens", 512))))
+    def run_live_prediction(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        req = _require_request_mapping(req)
+        dataset = _require_nonempty_request_string(req.get("dataset", "k562"), "dataset").strip().lower()
+        kind = _require_nonempty_request_string(req.get("kind", "knockdown"), "kind").strip().lower()
+        k = max(1, min(8, _require_integer(req.get("k", 4), "k")))
+        max_new_tokens = max(
+            32, min(4096, _require_integer(req.get("max_new_tokens", 512), "max_new_tokens"))
+        )
         kd_frac = req.get("knockdown_remaining_fraction", 0.20)
-        kd_alpha = float(kd_frac) if kd_frac is not None and kind == "knockdown" else None
+        kd_alpha = (
+            _require_real_number(kd_frac, "knockdown_remaining_fraction")
+            if kd_frac is not None and kind == "knockdown"
+            else None
+        )
+        if kd_alpha is not None and not (0.0 <= kd_alpha <= 1.0):
+            raise ValueError(
+                f"knockdown_remaining_fraction must lie in [0, 1], got {kd_alpha!r}"
+            )
 
         if kind in ("knockdown", "cytokine"):
-            pert = GeneticPerturbation(str(req.get("gene_symbol", "SMC3")), mode=kind)
+            pert = GeneticPerturbation(_require_request_string(req.get("gene_symbol", "SMC3"), "gene_symbol"), mode=kind)
             label = f"{dataset.upper()} · {pert.gene_symbol} ({kind})"
         elif kind == "small_molecule":
             pert = SmallMoleculePerturbation(
-                str(req.get("drug_name", "")),
-                str(req.get("smiles", "")),
-                float(req.get("concentration", 0.5)),
+                _require_request_string(req.get("drug_name", ""), "drug_name"),
+                _require_request_string(req.get("smiles", ""), "smiles"),
+                _require_real_number(req.get("concentration", 0.5), "concentration"),
             )
             label = f"{dataset.upper()} · {pert.drug_name}"
         elif kind == "clinical":
-            pert = ClinicalPerturbation(str(req.get("gene_symbol", "treatment")))
+            pert = ClinicalPerturbation(_require_request_string(req.get("gene_symbol", "treatment"), "gene_symbol"))
             label = f"{dataset.upper()} · {pert.treatment_name}"
         else:
             raise ValueError(f"Unsupported perturbation kind {kind!r}")
@@ -205,11 +278,14 @@ class StudioAppState:
         }
 
     def export_svg(self, req: Mapping[str, Any]) -> str:
-        kind = str(req.get("kind", "overview"))
-        theme = str(req.get("theme", "dark"))
+        req = _require_request_mapping(req)
+        kind = _require_nonempty_request_string(req.get("kind", "overview"), "kind").strip().lower()
+        if kind not in ("overview", "volcano", "waterfall", "biophysics"):
+            raise ValueError(f"Unknown SVG export kind {kind!r}")
+        theme = _require_request_string(req.get("theme", "dark"), "theme")
         if kind == "overview":
             s = self._data["k562_pooled_14"]
-            metric = str(req.get("metric", "pearson_delta"))
+            metric = _require_request_string(req.get("metric", "pearson_delta"), "metric")
             rows = [
                 {"label": "Raw CellGemma (T=0.7)", "role": "amber", **s["raw_cellgemma_readme_t0p7"]},
                 {"label": "Mean-Shift Baseline", "role": "slate", **s["mean_shift_baseline"]},
@@ -217,11 +293,22 @@ class StudioAppState:
                 {"label": "CellGemma+ LOO (+KD)", "role": "emerald", **s["pooled14_oof_wiener_plus_kd"]},
             ]
             return render_comparison_svg(rows, metric_key=metric, theme=theme)
-        ex_key = str(req.get("explorer_key", "AQR_2048"))
-        exp = self._data["gene_explorers"].get(ex_key) or next(iter(self._data["gene_explorers"].values()))
-        tau = float(req.get("tau", 1.0))
-        rw = float(req.get("residual_weight", 0.5))
-        alpha = float(req.get("alpha", 0.20))
+        ex_key = _require_request_string(req.get("explorer_key", "AQR_2048"), "explorer_key")
+        explorers = self._data.get("gene_explorers") or {}
+        if ex_key not in explorers:
+            raise ValueError(
+                f"Unknown explorer_key {ex_key!r}; available keys: {sorted(explorers)}"
+            )
+        exp = explorers[ex_key]
+        tau = _require_real_number(req.get("tau", 1.0), "tau")
+        rw = _require_real_number(req.get("residual_weight", 0.5), "residual_weight")
+        alpha = _require_real_number(req.get("alpha", 0.20), "alpha")
+        if not math.isfinite(tau) or tau < 0.0:
+            raise ValueError(f"tau must be finite and non-negative, got {tau!r}")
+        if not math.isfinite(rw):
+            raise ValueError(f"residual_weight must be finite, got {rw!r}")
+        if not math.isfinite(alpha) or not (0.0 <= alpha <= 1.0):
+            raise ValueError(f"alpha must lie in [0, 1], got {alpha!r}")
         if kind == "volcano":
             return render_volcano_wiener_svg(exp["genes"], tau=tau, residual_weight=rw, title=f"{exp['gene']} Wiener SNR Gate", theme=theme)
         if kind == "waterfall":
@@ -302,7 +389,7 @@ def _make_handler(app_state: StudioAppState) -> type[BaseHTTPRequestHandler]:
                     return False
             return True
 
-        def _read_json(self) -> Dict[str, Any]:
+        def _read_json(self) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length")
             if raw_len is None:
                 return {}
@@ -317,7 +404,17 @@ def _make_handler(app_state: StudioAppState) -> type[BaseHTTPRequestHandler]:
                     f"Request body {length} bytes exceeds limit of {app_state.max_request_bytes} bytes"
                 )
             raw = self.rfile.read(length) if length > 0 else b"{}"
-            return dict(json.loads(raw.decode("utf-8")))
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Request body is not valid UTF-8: {exc}") from exc
+            try:
+                payload = json.loads(text)
+            except ValueError as exc:
+                raise ValueError(f"Request body is not valid JSON: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"Request body must be a JSON object, got {type(payload).__name__}")
+            return payload
 
         def do_GET(self) -> None:
             if not self._validate_host_and_origin():
@@ -382,12 +479,19 @@ def create_studio_server(
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
-    model_dir: Optional[str | Path] = None,
+    model_dir: str | Path | None = None,
     dtype: str = "bfloat16",
-    showcase_override: Optional[Dict[str, Any]] = None,
+    showcase_override: dict[str, Any] | None = None,
     max_request_bytes: int = MAX_REQUEST_BYTES,
 ) -> ThreadingHTTPServer:
     """Instantiate a local ThreadingHTTPServer serving CellGemma+ Observatory."""
+    if not isinstance(host, str):
+        raise TypeError(f"host must be a string, got {type(host).__name__}")
+    if not host.strip():
+        raise ValueError("host must be non-empty")
+    port = _require_integer(port, "bound_port")
+    if not 0 <= port <= 65535:
+        raise ValueError(f"bound_port must lie in [0, 65535], got {port}")
     if not _is_loopback_host(host):
         msg = (
             f"SECURITY WARNING: Binding CellGemma+ Studio to non-loopback address {host!r}:{port}. "
@@ -413,11 +517,13 @@ def launch_studio(
     *,
     host: str = "127.0.0.1",
     port: int = 8765,
-    model_dir: Optional[str | Path] = None,
+    model_dir: str | Path | None = None,
     dtype: str = "bfloat16",
     open_browser: bool = True,
 ) -> int:
     """Start interactive CellGemma+ Observatory web server."""
+    if not isinstance(open_browser, bool):
+        raise TypeError(f"open_browser must be a bool, got {type(open_browser).__name__}")
     server = create_studio_server(host=host, port=port, model_dir=model_dir, dtype=dtype)
     actual_port = server.server_address[1]
     url = f"http://{host}:{actual_port}"
@@ -433,7 +539,7 @@ def launch_studio(
     return 0
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Launch CellGemma+ Interactive Observatory GUI")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)

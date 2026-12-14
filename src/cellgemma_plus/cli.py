@@ -7,7 +7,8 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import torch
@@ -36,13 +37,66 @@ from .types import (
 )
 
 
+def _load_raw_cache(path: str | Path) -> dict[str, Any]:
+    """Load and validate a benchmark raw-run cache file."""
+    cache_path = Path(path)
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"raw cache file at {str(cache_path)!r} is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"raw cache file must contain a JSON object, got {type(payload).__name__}")
+    for gene, entry in payload.items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"raw cache entry for {gene!r} must be an object, got {type(entry).__name__}")
+        for field in ("raw_t0p7_cell0", "raw_greedy_cell0", "pb_vstd_greedy"):
+            sub = entry.get(field)
+            if not isinstance(sub, dict):
+                raise ValueError(f"raw cache entry {gene!r}.{field} must be an object, got {type(sub).__name__}")
+            if not isinstance(sub.get("raw_text"), str):
+                raise ValueError(f"raw cache entry {gene!r}.{field}.raw_text must be a string, got {type(sub.get('raw_text')).__name__}")
+        k4 = entry.get("pb_vstd_k4")
+        if not isinstance(k4, list):
+            raise ValueError(f"raw cache entry {gene!r}.pb_vstd_k4 must be a list, got {type(k4).__name__}")
+        for i, cand in enumerate(k4):
+            if not isinstance(cand, dict):
+                raise ValueError(f"raw cache entry {gene!r}.pb_vstd_k4[{i}] must be an object, got {type(cand).__name__}")
+            if not isinstance(cand.get("raw_text"), str):
+                raise ValueError(f"raw cache entry {gene!r}.pb_vstd_k4[{i}].raw_text must be a string, got {type(cand.get('raw_text')).__name__}")
+    return payload
+
+
+def _load_pie_array(path: Path, label: str) -> np.ndarray:
+    """Load one PIE ``.npy`` array, failing clearly on malformed files."""
+    if path.is_dir():
+        raise ValueError(f"PIE {label} at {str(path)!r} must be a file, got directory")
+    try:
+        return np.load(path, allow_pickle=False)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"PIE {label} at {str(path)!r} is not a valid .npy array: {exc}") from exc
+
+
 def naive_baseline_reconstruct(
     raw_text: str,
     control: ControlCellState,
     prompt_bundle: PromptBundle,
     decoder_assets: DecoderAssets,
-) -> Tuple[np.ndarray, Dict[str, int]]:
+) -> tuple[np.ndarray, dict[str, int]]:
     """Reference reproduction of unconstrained parse + overwriting Stage-2 indexing."""
+    if not isinstance(raw_text, str):
+        raise TypeError(f"raw_text must be a string, got {type(raw_text).__name__}")
+    if not isinstance(control, ControlCellState):
+        raise TypeError(
+            f"control must be a ControlCellState, got {type(control).__name__}"
+        )
+    if not isinstance(prompt_bundle, PromptBundle):
+        raise TypeError(
+            f"prompt_bundle must be a PromptBundle, got {type(prompt_bundle).__name__}"
+        )
+    if not isinstance(decoder_assets, DecoderAssets):
+        raise TypeError(
+            f"decoder_assets must be a DecoderAssets, got {type(decoder_assets).__name__}"
+        )
     g2i = {g: i for i, g in enumerate(control.genes)}
     toks = raw_text.split()
     up = [t[1:].upper() for t in toks if t.startswith("+") and t[1:].upper() in g2i]
@@ -87,13 +141,85 @@ def stratified_k562_perturbations(
     kg_sentences: Mapping[str, str],
     cohort_offset: int = 0,
     exclude_perts: Sequence[str] = (),
-) -> Tuple[List[str], np.ndarray, np.ndarray, np.ndarray, Dict[str, int]]:
+) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray, dict[str, int]]:
     """Select deterministic held-out K562 perturbations spanning full signal strength."""
-    meta = json.loads((pie_dir / "meta.json").read_text(encoding="utf-8"))
+    if isinstance(n_perts, bool) or not isinstance(n_perts, (int, np.integer)):
+        raise ValueError(f"n_perts must be an integer, got {n_perts!r}")
+    if n_perts < 1:
+        raise ValueError(f"n_perts must be >= 1, got {n_perts}")
+    if isinstance(cohort_offset, bool) or not isinstance(cohort_offset, (int, np.integer)):
+        raise ValueError(f"cohort_offset must be an integer, got {cohort_offset!r}")
+    if not isinstance(pie_dir, (str, Path)):
+        raise TypeError(f"pie_dir must be a str or Path, got {type(pie_dir).__name__}")
+    if isinstance(pie_dir, str) and not pie_dir.strip():
+        raise ValueError("pie_dir must be a non-empty path")
+    pie_dir = Path(pie_dir)
+    if pie_dir.exists() and pie_dir.is_file():
+        raise ValueError(f"pie_dir must be a directory path, got file {str(pie_dir)!r}")
+    if not isinstance(split_file, (str, Path)):
+        raise TypeError(f"split_file must be a str or Path, got {type(split_file).__name__}")
+    if isinstance(split_file, str) and not split_file.strip():
+        raise ValueError("split_file must be a non-empty path")
+    split_file = Path(split_file)
+    if split_file.exists() and split_file.is_dir():
+        raise ValueError(f"split_file must be a file path, got directory {str(split_file)!r}")
+    if isinstance(cg_genes, (str, bytes)) or not isinstance(cg_genes, Sequence):
+        raise TypeError(f"cg_genes must be a sequence of strings, got {type(cg_genes).__name__}")
+    for i, g in enumerate(cg_genes):
+        if not isinstance(g, str):
+            raise TypeError(f"cg_genes entry {i} must be a string, got {type(g).__name__}")
+    if not isinstance(kg_sentences, Mapping):
+        raise TypeError(f"kg_sentences must be a mapping, got {type(kg_sentences).__name__}")
+    if isinstance(exclude_perts, (str, bytes)) or not isinstance(exclude_perts, Sequence):
+        raise TypeError(f"exclude_perts must be a sequence of strings, got {type(exclude_perts).__name__}")
+    for i, g in enumerate(exclude_perts):
+        if not isinstance(g, str):
+            raise TypeError(f"exclude_perts entry {i} must be a string, got {type(g).__name__}")
+    meta_path = pie_dir / "meta.json"
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"PIE meta.json at {str(meta_path)!r} is not valid JSON: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise ValueError(f"PIE meta.json must contain a JSON object, got {type(meta).__name__}")
+    for _key in ("genes", "pert_to_id", "context_to_id"):
+        if _key not in meta:
+            raise ValueError(f"PIE meta.json is missing required key {_key!r}")
+    if not isinstance(meta["genes"], list) or not all(isinstance(g, str) for g in meta["genes"]):
+        raise ValueError("PIE meta.json 'genes' must be a list of strings")
+    if not isinstance(meta["pert_to_id"], dict) or not all(
+        isinstance(v, int) and not isinstance(v, bool) for v in meta["pert_to_id"].values()
+    ):
+        raise ValueError("PIE meta.json 'pert_to_id' must map perturbation names to integer IDs")
+    if not isinstance(meta["context_to_id"], dict) or "k562" not in meta["context_to_id"]:
+        raise ValueError("PIE meta.json 'context_to_id' must be an object containing 'k562'")
+    _k562 = meta["context_to_id"]["k562"]
+    if isinstance(_k562, bool) or not isinstance(_k562, int):
+        raise ValueError("PIE meta.json 'context_to_id'['k562'] must be an integer ID")
     pie_genes = [g.upper() for g in meta["genes"]]
-    ctx_ids = np.load(pie_dir / "ctx_ids.npy")
-    pert_ids = np.load(pie_dir / "pert_ids.npy")
-    delta_p = np.load(pie_dir / "delta_p.npy")
+    ctx_ids = _load_pie_array(pie_dir / "ctx_ids.npy", "ctx_ids.npy")
+    pert_ids = _load_pie_array(pie_dir / "pert_ids.npy", "pert_ids.npy")
+    delta_p = _load_pie_array(pie_dir / "delta_p.npy", "delta_p.npy")
+    if ctx_ids.ndim != 1:
+        raise ValueError(f"PIE ctx_ids.npy must be 1-D, got shape {ctx_ids.shape}")
+    if pert_ids.ndim != 1:
+        raise ValueError(f"PIE pert_ids.npy must be 1-D, got shape {pert_ids.shape}")
+    if pert_ids.shape != ctx_ids.shape:
+        raise ValueError(
+            f"PIE pert_ids.npy shape {pert_ids.shape} must match ctx_ids.npy shape {ctx_ids.shape}"
+        )
+    if delta_p.ndim != 2:
+        raise ValueError(f"PIE delta_p.npy must be 2-D, got shape {delta_p.shape}")
+    if delta_p.shape != (ctx_ids.shape[0], len(pie_genes)):
+        raise ValueError(
+            f"PIE delta_p.npy shape {delta_p.shape} must be ({ctx_ids.shape[0]}, {len(pie_genes)}) "
+            "to match ctx_ids.npy rows and meta.json genes"
+        )
+    for _label, _arr in (("ctx_ids.npy", ctx_ids), ("pert_ids.npy", pert_ids), ("delta_p.npy", delta_p)):
+        if _arr.dtype.kind not in "fiu":
+            raise ValueError(f"PIE {_label} must contain numeric values, got dtype {_arr.dtype}")
+        if _arr.dtype.kind == "f" and not np.all(np.isfinite(_arr)):
+            raise ValueError(f"PIE {_label} must contain only finite values")
     id_to_pert = {v: k.upper() for k, v in meta["pert_to_id"].items()}
     k562_cid = meta["context_to_id"]["k562"]
     pert_to_row = {id_to_pert[int(pert_ids[r])]: r for r in np.flatnonzero(ctx_ids == k562_cid)}
@@ -106,7 +232,17 @@ def stratified_k562_perturbations(
     common_g2i = {g: idx for idx, g in enumerate(common_genes)}
 
     excl = {g.upper() for g in exclude_perts}
-    sp = json.loads(split_file.read_text(encoding="utf-8"))
+    try:
+        sp = json.loads(split_file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"PIE split file at {str(split_file)!r} is not valid JSON: {exc}") from exc
+    if not isinstance(sp, dict):
+        raise ValueError(f"PIE split file must contain a JSON object, got {type(sp).__name__}")
+    if "replogle.k562" not in sp:
+        raise ValueError("PIE split file is missing required key 'replogle.k562'")
+    _split_perts = sp["replogle.k562"]
+    if not isinstance(_split_perts, list) or not all(isinstance(g, str) for g in _split_perts):
+        raise ValueError("PIE split file 'replogle.k562' must be a list of strings")
     valid = [
         g.upper()
         for g in sp["replogle.k562"]
@@ -121,6 +257,11 @@ def stratified_k562_perturbations(
         idxs = np.linspace(lo, hi, n_perts, dtype=int)
         chosen = [scored[int(i)] for i in idxs]
 
+    if not chosen:
+        raise ValueError(
+            "PIE split 'replogle.k562' has no eligible perturbations: every entry is missing "
+            "from the PIE arrays/meta, absent from kg_sentences, or excluded"
+        )
     obs_matrix = np.stack([delta_p[pert_to_row[g], p_idx] for g in chosen], axis=0).astype(np.float32)
     return chosen, obs_matrix, p_idx, c_idx, common_g2i
 
@@ -136,10 +277,33 @@ def run_benchmark(
     max_new_tokens: int = 512,
     k_ensemble: int = 4,
     dtype: str = "bfloat16",
-    outfile: Optional[str | Path] = None,
-    raw_cache_file: Optional[str | Path] = None,
-) -> Dict[str, Any]:
+    outfile: str | Path | None = None,
+    raw_cache_file: str | Path | None = None,
+) -> dict[str, Any]:
     """Run controlled comparison across Raw CellGemma, Mean-Shift, and CellGemma+."""
+    for _name, _val in (("n_perts", n_perts), ("max_new_tokens", max_new_tokens), ("k_ensemble", k_ensemble)):
+        if isinstance(_val, bool) or not isinstance(_val, (int, np.integer)):
+            raise TypeError(f"{_name} must be an integer, got {type(_val).__name__}")
+        if _val < 1:
+            raise ValueError(f"{_name} must be >= 1, got {_val}")
+    if not isinstance(dtype, str):
+        raise TypeError(f"dtype must be a string, got {type(dtype).__name__}")
+    if dtype not in ("bfloat16", "float16", "float32"):
+        raise ValueError(f"dtype must be one of 'bfloat16', 'float16', 'float32', got {dtype!r}")
+    for _name, _val in (("model_dir", model_dir), ("pie_dir", pie_dir), ("split_file", split_file)):
+        if not isinstance(_val, (str, Path)):
+            raise TypeError(f"{_name} must be a str or Path, got {type(_val).__name__}")
+        if not str(_val).strip():
+            raise ValueError(f"{_name} must be non-empty")
+    for _name, _val in (("outfile", outfile), ("raw_cache_file", raw_cache_file)):
+        if _val is not None and not isinstance(_val, (str, Path)):
+            raise TypeError(f"{_name} must be a str or Path, got {type(_val).__name__}")
+        if _val is not None and not str(_val).strip():
+            raise ValueError(f"{_name} must be non-empty")
+        if _val is not None and Path(_val).is_dir():
+            raise ValueError(f"{_name} must be a file path, got directory {str(_val)!r}")
+        if _val is not None and Path(_val).suffix.lower() != ".json":
+            raise ValueError(f"{_name} must have a '.json' suffix, got {Path(_val).suffix!r}")
     cell0 = load_control_sample("k562", 0, model_dir=model_dir)
     pb_ctrl = build_pseudobulk_control("k562", model_dir=model_dir)
     assets = load_decoder_assets("k562", model_dir=model_dir)
@@ -155,10 +319,10 @@ def run_benchmark(
         exclude_perts=exclude_perts,
     )
 
-    cached_runs: Dict[str, Any] = {}
+    cached_runs: dict[str, Any] = {}
     raw_cache_path = Path(raw_cache_file) if raw_cache_file is not None else None
     if raw_cache_path is not None and raw_cache_path.exists():
-        cached_runs = json.loads(raw_cache_path.read_text(encoding="utf-8"))
+        cached_runs = _load_raw_cache(raw_cache_path)
 
     missing_gpu = [g for g in perts if g not in cached_runs]
     if missing_gpu:
@@ -243,11 +407,11 @@ def run_benchmark(
         "system_pb_vstd_k4_stage1_consensus_floor550",
         "system_wiener_zero_fit",
     )
-    per_arm_scores: Dict[str, List[Dict[str, float]]] = {name: [] for name in arm_names}
+    per_arm_scores: dict[str, list[dict[str, float]]] = {name: [] for name in arm_names}
     wiener_res_sub_mat = np.zeros_like(obs_matrix, dtype=np.float32)
     kd_mask_mat = np.zeros_like(obs_matrix, dtype=np.float32)
-    target_indices: List[Optional[int]] = []
-    mean_shift_sub: Optional[np.ndarray] = None
+    target_indices: list[int | None] = []
+    mean_shift_sub: np.ndarray | None = None
 
     for row_i, g in enumerate(perts):
         pert = GeneticPerturbation(gene_symbol=g, mode="knockdown")
@@ -276,8 +440,8 @@ def run_benchmark(
             score_lfc_predictions(pb_greedy_recon.predicted_lfc[c_idx], obs_y, t_common_idx)
         )
 
-        k4_native: List[PredictionBundle] = []
-        k4_floor550: List[PredictionBundle] = []
+        k4_native: list[PredictionBundle] = []
+        k4_floor550: list[PredictionBundle] = []
         for k_i, cand in enumerate(rec["pb_vstd_k4"]):
             recon_n = reconstruct_expression(cand["raw_text"], pb_ctrl, bundle_pb, assets)
             recon_f = reconstruct_expression(cand["raw_text"], pb_ctrl, bundle_pb, assets, effective_len_floor=550)
@@ -328,10 +492,10 @@ def run_benchmark(
         score_lfc_predictions(oof_kd[i], obs_matrix[i], target_indices[i]) for i in range(len(perts))
     ]
 
-    summary: Dict[str, Dict[str, Any]] = {}
+    summary: dict[str, dict[str, Any]] = {}
     for arm, rows in per_arm_scores.items():
         summary[arm] = {
-            m: round(float(np.nanmean([r[m] for r in rows])), 6) for m in rows[0].keys()
+            m: round(float(np.nanmean([r[m] for r in rows])), 6) for m in rows[0]
         }
     raw_p = summary["raw_cellgemma_readme_t0p7"]["pearson_delta"]
     raw_p_arr = [r["pearson_delta"] for r in per_arm_scores["raw_cellgemma_readme_t0p7"]]
@@ -341,7 +505,7 @@ def run_benchmark(
             [r["pearson_delta"] for r in rows], raw_p_arr
         )
         summary[arm]["wins_vs_raw_t0p7"] = sum(
-            1 for r_a, r_r in zip(rows, per_arm_scores["raw_cellgemma_readme_t0p7"]) if r_a["pearson_delta"] > r_r["pearson_delta"]
+            1 for r_a, r_r in zip(rows, per_arm_scores["raw_cellgemma_readme_t0p7"], strict=True) if r_a["pearson_delta"] > r_r["pearson_delta"]
         )
         summary[arm]["n_perts"] = len(rows)
 
@@ -359,7 +523,7 @@ def run_benchmark(
     return report
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Benchmark raw CellGemma vs. cellgemma-plus on PIE Replogle K562")
     parser.add_argument("--model-dir", default=default_model_source(), help="Local checkpoint path or HF repo ID")
     parser.add_argument("--pie-dir", default=os.environ.get("PIE_REPLOGLE_DIR", ""), help="Path to preprocessed PIE Replogle directory")
@@ -376,10 +540,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if not args.pie_dir or not args.split_file:
         parser.error("--pie-dir and --split-file are required (or set PIE_REPLOGLE_DIR / PIE_K562_SPLIT_FILE)")
+    if not str(args.model_dir).strip():
+        parser.error("--model-dir must be non-empty")
 
-    excl: List[str] = []
+    for _flag, _val in (("--n-perts", args.n_perts), ("--max-new-tokens", args.max_new_tokens), ("--k-ensemble", args.k_ensemble)):
+        if isinstance(_val, bool) or not isinstance(_val, int) or _val < 1:
+            parser.error(f"{_flag} must be an integer >= 1")
+
+    for _flag, _val in (("--outfile", args.outfile), ("--raw-cache-file", args.raw_cache_file)):
+        if _val is not None and not str(_val).strip():
+            parser.error(f"{_flag} must be non-empty")
+        if _val is not None and Path(_val).is_dir():
+            parser.error(f"{_flag} must be a file path, got directory {str(_val)!r}")
+        if _val is not None and Path(_val).suffix.lower() != ".json":
+            parser.error(f"{_flag} must have a '.json' suffix, got {Path(_val).suffix!r}")
+
+    excl: list[str] = []
     if args.exclude_from_report:
-        excl = json.loads(Path(args.exclude_from_report).read_text(encoding="utf-8")).get("perturbations", [])
+        excl_path = Path(args.exclude_from_report)
+        if not excl_path.exists() or excl_path.is_dir():
+            parser.error(f"--exclude-from-report must be an existing file, got {str(excl_path)!r}")
+        try:
+            excl_payload = json.loads(excl_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            parser.error(f"--exclude-from-report is not valid JSON: {exc}")
+        if not isinstance(excl_payload, dict):
+            parser.error("--exclude-from-report must contain a JSON object with a 'perturbations' list")
+        excl = excl_payload.get("perturbations", [])
+        if not isinstance(excl, list) or not all(isinstance(g, str) for g in excl):
+            parser.error("--exclude-from-report 'perturbations' must be a list of strings")
 
     report = run_benchmark(
         model_dir=args.model_dir,

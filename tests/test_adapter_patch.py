@@ -111,6 +111,15 @@ def test_apply_and_revert_adapter_patch_local_dir(tmp_path) -> None:
     assert torch.allclose(model.model.layers[41].mlp.down_proj.weight, orig_l41_down, atol=1e-3)
 
 
+@pytest.mark.parametrize("payload", [[1, 2], "hello", 7, None])
+def test_load_adapter_manifest_rejects_non_object_json(payload, tmp_path) -> None:
+    # Regression: a JSON list/string/number/null manifest used to be returned
+    # as-is despite the dict return contract, breaking callers downstream.
+    (tmp_path / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="must contain a JSON object"):
+        load_adapter_manifest(tmp_path)
+
+
 def test_load_adapter_patch_uses_private_hf_repo_by_default(tmp_path, monkeypatch) -> None:
     patch = _make_synthetic_patch()
     patch_file = tmp_path / "cellgemma_plus_patch.safetensors"
@@ -138,3 +147,179 @@ def test_apply_adapter_patch_rejects_shape_mismatch() -> None:
     bad_patch = _make_synthetic_patch(hidden=16)
     with pytest.raises(ValueError, match="Shape mismatch"):
         apply_adapter_patch(model, bad_patch)
+
+
+def test_apply_adapter_patch_late_shape_error_leaves_model_untouched() -> None:
+    # Regression: validation must complete before any weight is mutated, so a
+    # late (layer-41) shape error cannot leave layers 23-40 half-patched.
+    model = _MockCellGemma().to(torch.bfloat16)
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+
+    patch = _make_synthetic_patch()
+    patch["delta_l41_gate"] = torch.randn(15, 32, dtype=torch.bfloat16)  # S_41_128 has 16 rows
+    with pytest.raises(ValueError, match=r"Shape mismatch for l41\.gate"):
+        apply_adapter_patch(model, patch)
+
+    for name, param in model.named_parameters():
+        assert torch.equal(param, before[name]), f"{name} was mutated before validation failed"
+
+
+def test_apply_adapter_patch_nonfinite_delta_leaves_model_untouched() -> None:
+    # Regression: shape/index validation alone let a NaN late-layer delta
+    # through Phase 1 and poison model weights in Phase 2.
+    model = _MockCellGemma().to(torch.bfloat16)
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+
+    patch = _make_synthetic_patch()
+    patch["delta_l41_gate"] = patch["delta_l41_gate"].clone()
+    patch["delta_l41_gate"][0, 0] = float("nan")
+    with pytest.raises(ValueError, match=r"Non-finite values in adapter patch tensor 'l41\.gate"):
+        apply_adapter_patch(model, patch)
+
+    for name, param in model.named_parameters():
+        assert torch.equal(param, before[name]), f"{name} was mutated before validation failed"
+
+
+def test_apply_adapter_patch_duplicate_selector_leaves_model_untouched() -> None:
+    # Regression: duplicate selector indices passed range validation, and
+    # fancy-index patching silently dropped all but one delta per row.
+    model = _MockCellGemma().to(torch.bfloat16)
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+
+    patch = _make_synthetic_patch()
+    patch["S_38"] = torch.tensor([3, 3, 5], dtype=torch.int64)
+    patch["delta_l38_gate"] = torch.randn(3, 32, dtype=torch.bfloat16)
+    patch["delta_l38_up"] = torch.randn(3, 32, dtype=torch.bfloat16)
+    patch["delta_l38_down"] = torch.randn(32, 3, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="duplicate indices"):
+        apply_adapter_patch(model, patch)
+
+    for name, param in model.named_parameters():
+        assert torch.equal(param, before[name]), f"{name} was mutated before validation failed"
+
+
+def test_resolve_patch_file_rejects_malformed_arguments_and_traversal(tmp_path) -> None:
+    from cellgemma_plus.adapter import _resolve_patch_file
+
+    with pytest.raises(TypeError, match=r"source must be a string or pathlib\.Path, got NoneType"):
+        _resolve_patch_file(None, "patch.safetensors")
+    with pytest.raises(TypeError, match=r"source must be a string or pathlib\.Path, got int"):
+        _resolve_patch_file(123, "patch.safetensors")
+    with pytest.raises(ValueError, match="source must be non-empty"):
+        _resolve_patch_file("  ", "patch.safetensors")
+    with pytest.raises(TypeError, match="filename must be a string, got int"):
+        _resolve_patch_file("repo", 123)
+    with pytest.raises(ValueError, match="filename must be a relative path"):
+        _resolve_patch_file("repo", "../secret.safetensors")
+    with pytest.raises(ValueError, match="filename must be a relative path"):
+        _resolve_patch_file("repo", "/etc/passwd")
+    with pytest.raises(TypeError, match="token must be a string or None, got int"):
+        _resolve_patch_file("repo", "patch.safetensors", token=123)
+    with pytest.raises(TypeError, match="revision must be a string or None, got int"):
+        _resolve_patch_file("repo", "patch.safetensors", revision=123)
+    with pytest.raises(TypeError, match="local_files_only must be a bool, got str"):
+        _resolve_patch_file("repo", "patch.safetensors", local_files_only="yes")
+    inside = tmp_path / "patch.safetensors"
+    inside.write_bytes(b"x")
+    assert _resolve_patch_file(tmp_path, "patch.safetensors") == inside.resolve()
+
+
+def test_adapter_loaders_reject_blank_token_and_revision() -> None:
+    # Regression: a blank token slipped past the resolver to the Hub
+    # client, failing with a raw illegal-header error.
+    for kwargs, match in [
+        ({"token": "  "}, "token must be non-empty"),
+        ({"token": ""}, "token must be non-empty"),
+        ({"revision": "  "}, "revision must be non-empty"),
+        ({"revision": ""}, "revision must be non-empty"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            load_adapter_patch("google/cellgemma-plus-adapter", **kwargs)
+    with pytest.raises(ValueError, match="token must be non-empty"):
+        load_adapter_manifest("google/cellgemma-plus-adapter", token=" ")
+
+
+def test_apply_adapter_patch_rejects_nontensor_and_noninteger_selector_values() -> None:
+    # Regression: mapping patch values that were not tensors failed raw on
+    # `.to()`, and float/bool selectors passed range validation (then were
+    # silently truncated by `.to(dtype=torch.long)` in Phase 1).
+    for key, bad, match in [
+        ("S_36", [1, 2], r"must be a torch\.Tensor, got list"),
+        ("delta_l36_gate", [[0.0]], r"must be a torch\.Tensor, got list"),
+        ("S_36", torch.tensor([1.9, 2.0]), r"Selector S_36 must have an integer dtype"),
+        ("S_36", torch.tensor([True, False]), r"Selector S_36 must have an integer dtype"),
+        ("S_36", torch.tensor([1 + 1j, 2 + 0j]), r"Selector S_36 must have an integer dtype"),
+    ]:
+        model = _MockCellGemma().to(torch.bfloat16)
+        before = {name: p.detach().clone() for name, p in model.named_parameters()}
+        patch = _make_synthetic_patch()
+        patch[key] = bad  # type: ignore[assignment]
+        with pytest.raises((TypeError, ValueError), match=match):
+            apply_adapter_patch(model, patch)
+        for name, param in model.named_parameters():
+            assert torch.equal(param, before[name]), f"{name} was mutated before validation failed"
+
+
+def test_apply_adapter_patch_out_of_range_selector_leaves_model_untouched() -> None:
+    model = _MockCellGemma().to(torch.bfloat16)
+    before = {name: p.detach().clone() for name, p in model.named_parameters()}
+
+    patch = _make_synthetic_patch()
+    patch["S_38"] = torch.tensor([0, 999], dtype=torch.int64)  # intermediate layer is only 64 wide
+    patch["delta_l38_gate"] = torch.randn(2, 32, dtype=torch.bfloat16)
+    patch["delta_l38_up"] = torch.randn(2, 32, dtype=torch.bfloat16)
+    patch["delta_l38_down"] = torch.randn(32, 2, dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="Index out of range for S_38"):
+        apply_adapter_patch(model, patch)
+
+    for name, param in model.named_parameters():
+        assert torch.equal(param, before[name]), f"{name} was mutated before validation failed"
+
+
+def test_adapter_loaders_reject_wrong_suffix_files(tmp_path) -> None:
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"winner": "x"}), encoding="utf-8")
+    patch = tmp_path / "cellgemma_plus_patch.safetensors"
+    save_file(_make_synthetic_patch(), str(patch))
+
+    # Regression: a manifest JSON fed to the patch loader (or vice versa)
+    # previously failed deep in the safetensors parser with a raw header error.
+    with pytest.raises(ValueError, match=r"Adapter patch file must have a '.safetensors' suffix"):
+        load_adapter_patch(manifest)
+    with pytest.raises(ValueError, match=r"Adapter manifest file must have a '.json' suffix"):
+        load_adapter_manifest(patch)
+    with pytest.raises(ValueError, match=r"Adapter patch file must have a '.safetensors' suffix"):
+        load_adapter_patch(manifest, filename="manifest.json")
+
+
+def test_load_adapter_patch_missing_local_path_fails_clearly(tmp_path) -> None:
+    # Regression: a nonexistent pathlib.Path source fell through to HF Hub
+    # resolution and failed with a misleading HFValidationError about repo
+    # IDs, instead of a clear missing-file error at the local boundary.
+    for loader, name in [
+        (load_adapter_patch, "missing.safetensors"),
+        (load_adapter_manifest, "missing.json"),
+    ]:
+        missing = tmp_path / name
+        with pytest.raises(FileNotFoundError, match=r"Adapter patch source does not exist"):
+            loader(missing)
+
+
+def test_load_adapter_manifest_accepts_utf8_bom(tmp_path) -> None:
+    # Regression: a BOM-prefixed manifest failed with a raw JSONDecodeError.
+    (tmp_path / "manifest.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({"winner": "x"}).encode("utf-8"))
+    assert load_adapter_manifest(tmp_path) == {"winner": "x"}
+
+
+def test_adapter_apply_revert_reject_non_module_model_upfront() -> None:
+    # Regression: a wrong-typed model was accepted verbatim; with a string
+    # source it triggered Hub resolution before failing deep in layer lookup.
+    patch = _make_synthetic_patch()
+    for bad, typename in [(None, "NoneType"), ([], "list"), (123, "int"), ("x", "str")]:
+        with pytest.raises(TypeError, match=rf"model must be a torch\.nn\.Module, got {typename}"):
+            apply_adapter_patch(bad, patch)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match=rf"model must be a torch\.nn\.Module, got {typename}"):
+            revert_adapter_patch(bad, patch)  # type: ignore[arg-type]
+    # The guard fires before any file/Hub resolution for a string source.
+    with pytest.raises(TypeError, match=r"model must be a torch\.nn\.Module, got NoneType"):
+        apply_adapter_patch(None, "google/bogus-repo")  # type: ignore[arg-type]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -11,12 +12,16 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from typing import Any
+from collections.abc import Iterable, Mapping, Sequence
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
 from .assets import (
+    _require_finite_real,
+    _require_nonnegative_int,
     build_prompt,
     default_model_source,
     load_decoder_assets,
@@ -24,14 +29,17 @@ from .assets import (
     reconstruct_expression,
     reconstruct_wiener_ensemble,
     resolve_model_dir,
-    sha256_file,
 )
 from .types import (
     AnyPerturbation,
+    ClinicalPerturbation,
+    CombinatorialPerturbation,
     ControlCellState,
     DecoderAssets,
+    GeneticPerturbation,
     PredictionBundle,
     RunConfig,
+    SmallMoleculePerturbation,
     WienerEnsembleResult,
 )
 
@@ -60,6 +68,90 @@ except ImportError:
         """Raised on an invalid FSM token transition during residual decoding."""
 
 
+_SAFETENSORS_DTYPE_BYTES = {
+    "BOOL": 1,
+    "U8": 1,
+    "I8": 1,
+    "F8_E4M3": 1,
+    "F8_E5M2": 1,
+    "I16": 2,
+    "F16": 2,
+    "BF16": 2,
+    "I32": 4,
+    "F32": 4,
+    "I64": 8,
+    "F64": 8,
+}
+
+
+def checkpoint_weight_bytes_from_metadata(model_dir: str | Path) -> int:
+    """Sum unique safetensors payload bytes using headers only.
+
+    ``safe_open(...).get_slice(k)`` exposes shape/dtype from the shard header,
+    so this avoids materializing every tensor (potentially tens of GB) merely
+    to decide whether the checkpoint plus a 2.5 GiB working set fits in VRAM.
+    """
+    from safetensors import safe_open
+
+    if not isinstance(model_dir, (str, Path)):
+        raise TypeError(f"model_dir must be a str or Path, got {type(model_dir).__name__}")
+    if isinstance(model_dir, str) and not model_dir.strip():
+        raise ValueError("model_dir must be a non-empty path")
+    root = Path(model_dir)
+    if root.exists() and root.is_file():
+        raise ValueError(f"model_dir must be a directory path, got file {str(root)!r}")
+    total = 0
+    seen: set[str] = set()
+    for shard in sorted(root.glob("*.safetensors")):
+        with safe_open(str(shard), framework="pt") as handle:
+            for key in handle.keys():
+                if key in seen:
+                    continue
+                seen.add(key)
+                tensor_slice = handle.get_slice(key)
+                numel = 1
+                for dim in tensor_slice.get_shape():
+                    numel *= int(dim)
+                dtype_name = str(tensor_slice.get_dtype()).upper()
+                try:
+                    itemsize = _SAFETENSORS_DTYPE_BYTES[dtype_name]
+                except KeyError as exc:
+                    raise ValueError(
+                        f"Unsupported safetensors dtype {dtype_name!r} for tensor {key!r}"
+                    ) from exc
+                total += numel * itemsize
+    return total
+
+
+def _checkpoint_index_total_size(index_path: str | Path, default: int) -> int:
+    """Return a validated ``metadata.total_size`` from a safetensors index.
+
+    Malformed values fail clearly instead of being silently truncated by
+    ``int()`` (e.g. ``12.9``) or crashing with a raw conversion error.
+    """
+    try:
+        payload = json.loads(Path(index_path).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"checkpoint index {str(index_path)!r} is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"checkpoint index {str(index_path)!r} must contain a JSON object, got {type(payload).__name__}"
+        )
+    metadata = payload.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError(
+            f"checkpoint index metadata must be a JSON object, got {type(metadata).__name__}"
+        )
+    total_size = metadata.get("total_size", default)
+    if isinstance(total_size, bool) or not isinstance(total_size, int):
+        raise TypeError(
+            f"checkpoint index metadata.total_size must be a non-boolean integer, got {type(total_size).__name__}"
+        )
+    if total_size <= 0:
+        raise ValueError(f"checkpoint index metadata.total_size must be positive, got {total_size}")
+    return total_size
+
+
 class MaskCompilationError(RuntimeError):
     """Raised when a tokenizer cannot cleanly represent the required residual alphabet."""
 
@@ -74,18 +166,87 @@ _STATE_EXPECT_SEP_OR_STOP = "EXPECT_SEP_OR_STOP"
 _STATE_STOPPED = "STOPPED"
 
 
+def _normalize_digest_payload(value: Any, seen: set[int]) -> Any:
+    if isinstance(value, (str, bool)) or value is None:
+        return value
+    if isinstance(value, (int, np.integer)):
+        if isinstance(value, (bool, np.bool_)):
+            return bool(value)
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        fval = float(value)
+        if not math.isfinite(fval):
+            raise ValueError("canonical_digest payload floats must be finite")
+        return fval
+    if isinstance(value, (complex, np.complexfloating)):
+        raise TypeError("canonical_digest payload must not contain complex values")
+    obj_id = id(value)
+    if isinstance(value, Mapping):
+        if obj_id in seen:
+            raise ValueError("canonical_digest payload must not contain circular references")
+        seen.add(obj_id)
+        try:
+            normalized: dict[str, Any] = {}
+            for key, item in value.items():
+                if isinstance(key, (bool, np.bool_)):
+                    sval = "true" if bool(key) else "false"
+                elif key is None:
+                    sval = "null"
+                elif isinstance(key, (int, np.integer)):
+                    sval = str(int(key))
+                elif isinstance(key, (float, np.floating)):
+                    fkey = float(key)
+                    if not math.isfinite(fkey):
+                        raise ValueError("canonical_digest payload keys must be finite")
+                    sval = repr(fkey)
+                elif isinstance(key, str):
+                    sval = key
+                else:
+                    raise TypeError(
+                        "canonical_digest payload keys must be scalar, got "
+                        f"{type(key).__name__}"
+                    )
+                if sval in normalized:
+                    raise ValueError(
+                        f"canonical_digest payload has colliding key {sval!r} after string conversion"
+                    )
+                normalized[sval] = _normalize_digest_payload(item, seen)
+            return normalized
+        finally:
+            seen.discard(obj_id)
+    if isinstance(value, (list, tuple)):
+        if obj_id in seen:
+            raise ValueError("canonical_digest payload must not contain circular references")
+        seen.add(obj_id)
+        try:
+            return [_normalize_digest_payload(item, seen) for item in value]
+        finally:
+            seen.discard(obj_id)
+    raise TypeError(
+        "canonical_digest payload must be a JSON value, got "
+        f"{type(value).__name__}"
+    )
+
+
 def canonical_digest(payload: Any) -> str:
     """Return deterministic SHA-256 hex digest of a canonical JSON value."""
+    normalized = _normalize_digest_payload(payload, set())
     if HAS_VERIFIER_STANDARD:
-        return str(_vstd_canonical_digest(payload))
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        return str(_vstd_canonical_digest(normalized))
+    encoded = json.dumps(
+        normalized,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
 def _fallback_apply_packed_token_mask_inplace(
     logits: torch.Tensor,
     packed_masks: bytes | Sequence[bytes],
-) -> Tuple[int, ...]:
+) -> tuple[int, ...]:
     """Set disallowed logits to ``-inf`` using pure eager PyTorch operations."""
     if not isinstance(logits, torch.Tensor):
         raise TypeError("logits must be a torch.Tensor")
@@ -95,24 +256,61 @@ def _fallback_apply_packed_token_mask_inplace(
         raise ValueError("logits must have shape [vocabulary] or [batch, vocabulary]")
 
     rows = logits.unsqueeze(0) if logits.ndim == 1 else logits
-    masks = [packed_masks] if isinstance(packed_masks, bytes) else list(packed_masks)
+    if isinstance(packed_masks, (bytes, bytearray, memoryview)):
+        masks: list[Any] = [packed_masks]
+    elif isinstance(packed_masks, (str, bytes)):
+        raise TypeError("packed_masks must be bytes or a sequence of bytes-like masks")
+    else:
+        try:
+            masks = list(packed_masks)
+        except TypeError as exc:
+            raise TypeError(
+                "packed_masks must be bytes or a sequence of bytes-like masks, got "
+                f"{type(packed_masks).__name__}"
+            ) from exc
     if len(masks) != rows.shape[0]:
         raise ValueError(f"received {len(masks)} masks for batch size {rows.shape[0]}")
 
     vocab_size = int(rows.shape[1])
     expected_bytes = (vocab_size + 7) // 8
+    normalized_masks: list[bytes] = []
+    for row_index, packed_mask in enumerate(masks):
+        if isinstance(packed_mask, (bytes, bytearray, memoryview)):
+            mask_bytes = bytes(packed_mask)
+        else:
+            # Accept integer sequences (e.g. list-of-ints rows) only when every
+            # entry is a genuine byte value; reject bool/str/complex entries.
+            try:
+                entries = list(packed_mask)  # type: ignore[arg-type]
+            except TypeError as exc:
+                raise TypeError(
+                    f"packed_masks[{row_index}] must be bytes-like, got {type(packed_mask).__name__}"
+                ) from exc
+            for entry in entries:
+                if isinstance(entry, (bool, np.bool_)) or not isinstance(entry, (int, np.integer)):
+                    raise TypeError(
+                        f"packed_masks[{row_index}] entries must be integers, got {type(entry).__name__}"
+                    )
+                if not 0 <= int(entry) <= 255:
+                    raise ValueError(
+                        f"packed_masks[{row_index}] entries must lie in [0, 255], got {int(entry)}"
+                    )
+            mask_bytes = bytes(int(entry) for entry in entries)
+        if len(mask_bytes) != expected_bytes:
+            raise ValueError(
+                f"packed_masks[{row_index}] must have exactly {expected_bytes} bytes "
+                f"for vocab_size={vocab_size}, got {len(mask_bytes)}"
+            )
+        normalized_masks.append(mask_bytes)
+
     token_ids = torch.arange(vocab_size, dtype=torch.long, device=rows.device)
     byte_idx = token_ids // 8
     bit_shift = token_ids % 8
 
-    buf = bytearray(len(masks) * expected_bytes)
-    for row_index, packed_mask in enumerate(masks):
-        if len(packed_mask) < expected_bytes:
-            raise ValueError(
-                f"packed mask has {len(packed_mask)} bytes; vocab_size={vocab_size} needs {expected_bytes}"
-            )
+    buf = bytearray(len(normalized_masks) * expected_bytes)
+    for row_index, mask_bytes in enumerate(normalized_masks):
         start = row_index * expected_bytes
-        buf[start : start + expected_bytes] = packed_mask[:expected_bytes]
+        buf[start : start + expected_bytes] = mask_bytes
 
     packed_batch = torch.frombuffer(buf, dtype=torch.uint8).view(len(masks), expected_bytes).to(rows.device)
     allowed_mask = ((packed_batch[:, byte_idx] >> bit_shift) & 1).bool()
@@ -123,18 +321,18 @@ def _fallback_apply_packed_token_mask_inplace(
 def apply_packed_token_mask_inplace(
     logits: torch.Tensor,
     packed_masks: bytes | Sequence[bytes],
-) -> Tuple[int, ...]:
+) -> tuple[int, ...]:
     """Apply packed token bitmask in-place, delegating to verifier-standard when installed."""
     if _vstd_apply_packed_token_mask_inplace is not None:
         return tuple(_vstd_apply_packed_token_mask_inplace(logits, packed_masks))
     return _fallback_apply_packed_token_mask_inplace(logits, packed_masks)
 
 
-def _pack_allowed_ids(allowed_ids: Iterable[int], vocab_size: int) -> Tuple[bytes, int]:
+def _pack_allowed_ids(allowed_ids: Iterable[int], vocab_size: int) -> tuple[bytes, int]:
     """Pack allowed token IDs into a little-endian bitmask of length ``ceil(vocab_size / 8)``."""
     n_bytes = (vocab_size + 7) // 8
     buf = bytearray(n_bytes)
-    unique_ids: Set[int] = set()
+    unique_ids: set[int] = set()
     for tid in allowed_ids:
         idx = int(tid)
         if 0 <= idx < vocab_size and idx not in unique_ids:
@@ -161,7 +359,7 @@ def _is_bit_set(packed_mask: bytes, token_id: int, vocab_size: int) -> bool:
     return bool(packed_mask[token_id // 8] & (1 << (token_id % 8)))
 
 
-def _single_token_id(tokenizer: Any, text: str) -> Optional[int]:
+def _single_token_id(tokenizer: Any, text: str) -> int | None:
     ids = list(tokenizer.encode(text, add_special_tokens=False))
     if len(ids) != 1:
         return None
@@ -172,22 +370,56 @@ def _single_token_id(tokenizer: Any, text: str) -> Optional[int]:
     return tid
 
 
-def compute_tokenizer_digest(tokenizer: Any) -> Tuple[int, str]:
+def compute_tokenizer_digest(tokenizer: Any) -> tuple[int, str]:
     """Compute a deterministic digest of the tokenizer vocabulary mapping."""
+    if tokenizer is None:
+        raise TypeError("tokenizer must not be None")
     vocab_fn = getattr(tokenizer, "get_vocab", None)
     if callable(vocab_fn):
         vocab = vocab_fn()
-        tok_vocab_size = int(max(len(vocab), getattr(tokenizer, "vocab_size", len(vocab))))
+        if not isinstance(vocab, Mapping):
+            raise TypeError(
+                f"tokenizer.get_vocab() must return a mapping, got {type(vocab).__name__}"
+            )
+        items: list[tuple[str, int]] = []
+        for k, v in vocab.items():
+            if not isinstance(k, str):
+                raise TypeError(
+                    f"tokenizer vocab keys must be strings, got {type(k).__name__} for key {k!r}"
+                )
+            if isinstance(v, bool) or not isinstance(v, (int, np.integer)):
+                raise TypeError(
+                    f"tokenizer vocab id for {k!r} must be an integer, got {type(v).__name__}"
+                )
+            iv = int(v)
+            if iv < 0:
+                raise ValueError(f"tokenizer vocab id for {k!r} must be non-negative, got {iv}")
+            items.append((k, iv))
+        raw_vs = getattr(tokenizer, "vocab_size", len(vocab))
+        if isinstance(raw_vs, bool) or not isinstance(raw_vs, (int, np.integer)):
+            raise TypeError(
+                f"tokenizer vocab_size must be an integer, got {type(raw_vs).__name__}"
+            )
+        tok_vocab_size = int(max(len(vocab), int(raw_vs)))
+        if tok_vocab_size < 0:
+            tok_vocab_size = len(vocab)
         payload = {
             "vocab_size": tok_vocab_size,
             "eos_token_id": getattr(tokenizer, "eos_token_id", None),
             "bos_token_id": getattr(tokenizer, "bos_token_id", None),
             "pad_token_id": getattr(tokenizer, "pad_token_id", None),
-            "items": sorted((str(k), int(v)) for k, v in vocab.items()),
+            "items": sorted(items),
         }
         return tok_vocab_size, canonical_digest(payload)
 
-    tok_vocab_size = int(getattr(tokenizer, "vocab_size", 0))
+    raw_vs = getattr(tokenizer, "vocab_size", 0)
+    if isinstance(raw_vs, bool) or not isinstance(raw_vs, (int, np.integer)):
+        raise TypeError(
+            f"tokenizer vocab_size must be an integer, got {type(raw_vs).__name__}"
+        )
+    tok_vocab_size = int(raw_vs)
+    if tok_vocab_size < 0:
+        raise ValueError(f"tokenizer vocab_size must be non-negative, got {tok_vocab_size}")
     return tok_vocab_size, canonical_digest({"vocab_size": tok_vocab_size})
 
 
@@ -203,12 +435,12 @@ class CompiledResidualMaskSet:
     logits_vocab_size: int
     prevent_duplicate_genes: bool
     allowed_genes_count: int
-    unmapped_genes: Tuple[str, ...]
+    unmapped_genes: tuple[str, ...]
     stop_ids: frozenset[int]
     bare_sign_ids: frozenset[int]
     spaced_sign_ids: frozenset[int]
     space_ids: frozenset[int]
-    gene_tid_to_symbol: Dict[int, str]
+    gene_tid_to_symbol: dict[int, str]
     gene_ids: frozenset[int]
     initial_mask: bytes
     initial_allowed_count: int
@@ -227,18 +459,52 @@ def compile_residual_mask_set(
     tokenizer: Any,
     allowed_genes: Sequence[str],
     *,
-    logits_vocab_size: Optional[int] = None,
+    logits_vocab_size: int | None = None,
     prevent_duplicate_genes: bool = True,
     tokenizer_identity: str = "google/cellgemma-e4b",
 ) -> CompiledResidualMaskSet:
     """Compile pre-packed bitmasks directly from a Hugging Face or duck-typed tokenizer."""
+    if isinstance(allowed_genes, (str, bytes)) or not isinstance(
+        allowed_genes, (list, tuple, set, frozenset)
+    ):
+        raise TypeError(
+            "allowed_genes must be a sequence of strings, got "
+            f"{type(allowed_genes).__name__}"
+        )
+    for i, gene in enumerate(allowed_genes):
+        if not isinstance(gene, str):
+            raise TypeError(
+                f"allowed_genes[{i}] must be a string, got {type(gene).__name__}"
+            )
+        if not gene.strip():
+            raise ValueError(f"allowed_genes[{i}] must be non-empty")
+    if not isinstance(prevent_duplicate_genes, (bool, np.bool_)):
+        raise TypeError(
+            f"prevent_duplicate_genes must be a bool, got {type(prevent_duplicate_genes).__name__}"
+        )
+    prevent_duplicate_genes = bool(prevent_duplicate_genes)
+    if not isinstance(tokenizer_identity, str):
+        raise TypeError(
+            f"tokenizer_identity must be a string, got {type(tokenizer_identity).__name__}"
+        )
+    if logits_vocab_size is not None:
+        if isinstance(logits_vocab_size, (bool, np.bool_)):
+            raise TypeError("logits_vocab_size must be a positive integer, got bool")
+        if isinstance(logits_vocab_size, (complex, np.complexfloating)):
+            raise TypeError("logits_vocab_size must be a positive integer, got complex")
+        if not isinstance(logits_vocab_size, (int, np.integer)):
+            raise TypeError(
+                f"logits_vocab_size must be a positive integer, got {type(logits_vocab_size).__name__}"
+            )
+        if int(logits_vocab_size) <= 0:
+            raise ValueError(f"logits_vocab_size must be positive, got {int(logits_vocab_size)}")
     tok_vocab_size, tok_digest = compute_tokenizer_digest(tokenizer)
     vocab_size = int(logits_vocab_size if logits_vocab_size is not None else tok_vocab_size)
     if vocab_size < tok_vocab_size:
         raise MaskCompilationError(f"logits_vocab_size={vocab_size} < tokenizer vocab_size={tok_vocab_size}")
 
     unk_id = getattr(tokenizer, "unk_token_id", None)
-    stop_candidates: Set[int] = set()
+    stop_candidates: set[int] = set()
     eos_id = getattr(tokenizer, "eos_token_id", None)
     if isinstance(eos_id, int) and eos_id >= 0:
         stop_candidates.add(int(eos_id))
@@ -256,14 +522,14 @@ def compile_residual_mask_set(
         raise MaskCompilationError(f"Expected single-token IDs for '+' and '-'; got plus={plus_id}, minus={minus_id}")
     bare_sign_ids = frozenset({plus_id, minus_id})
 
-    spaced_sign_candidates: Set[int] = set()
+    spaced_sign_candidates: set[int] = set()
     for sym in (" +", " -"):
         tid = _single_token_id(tokenizer, sym)
         if tid is not None:
             spaced_sign_candidates.add(tid)
     spaced_sign_ids = frozenset(spaced_sign_candidates)
 
-    space_candidates: Set[int] = set()
+    space_candidates: set[int] = set()
     space_tid = _single_token_id(tokenizer, " ")
     if space_tid is not None:
         space_candidates.add(space_tid)
@@ -271,13 +537,18 @@ def compile_residual_mask_set(
     if not spaced_sign_ids and not space_ids:
         raise MaskCompilationError("Tokenizer provides neither ' +'/' -' nor ' ' delimiter tokens")
 
-    gene_tid_to_symbol: Dict[int, str] = {}
-    unmapped_genes: List[str] = []
+    gene_tid_to_symbol: dict[int, str] = {}
+    unmapped_genes: list[str] = []
     sorted_genes = sorted({str(g).strip().upper() for g in allowed_genes if str(g).strip()})
     for gene in sorted_genes:
         tid = _single_token_id(tokenizer, gene)
         if tid is None or tid >= vocab_size:
             unmapped_genes.append(gene)
+        elif tid in gene_tid_to_symbol:
+            raise MaskCompilationError(
+                f"Genes {gene_tid_to_symbol[tid]!r} and {gene!r} collide on tokenizer token ID {tid}; "
+                "atomic residual decoding cannot distinguish them"
+            )
         else:
             gene_tid_to_symbol[tid] = gene
     if not gene_tid_to_symbol:
@@ -356,18 +627,40 @@ def postvalidate_residual_output(
     raw_text: str,
     compiled: CompiledResidualMaskSet,
     allowed_genes_set: frozenset[str],
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Verify decoded Stage-1 text format, panel membership, and symbol uniqueness."""
+    if not isinstance(raw_text, str):
+        raise TypeError(f"raw_text must be a string, got {type(raw_text).__name__}")
+    if not isinstance(compiled, CompiledResidualMaskSet):
+        raise TypeError(
+            f"compiled must be a CompiledResidualMaskSet, got {type(compiled).__name__}"
+        )
+    if (
+        isinstance(allowed_genes_set, (str, bytes))
+        or not isinstance(allowed_genes_set, (frozenset, set, tuple, list))
+    ):
+        raise TypeError(
+            "allowed_genes_set must be a collection of strings, got "
+            f"{type(allowed_genes_set).__name__}"
+        )
+    for i, gene in enumerate(allowed_genes_set):
+        if not isinstance(gene, str):
+            raise TypeError(
+                f"allowed_genes_set must contain only strings, got {type(gene).__name__} at index {i}"
+            )
+        if not gene.strip():
+            raise ValueError(f"allowed_genes_set[{i}] must be non-empty")
+    allowed_genes = frozenset(allowed_genes_set)
     output_digest = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
     tokens = [tok for tok in raw_text.strip().split() if tok]
-    seen_genes: Set[str] = set()
-    failures: List[str] = []
+    seen_genes: set[str] = set()
+    failures: list[str] = []
     for idx, tok in enumerate(tokens):
         if not _RESIDUAL_TOKEN_RE.match(tok):
             failures.append(f"malformed@{idx}:{tok}")
             continue
         gene = tok[1:].upper()
-        if gene not in allowed_genes_set:
+        if gene not in allowed_genes:
             failures.append(f"out_of_dataset@{idx}:{tok}")
             continue
         if compiled.prevent_duplicate_genes and gene in seen_genes:
@@ -421,12 +714,12 @@ def _unpack_mask_to_bool(
 
 def _advance_fsm_tokens(
     state: str,
-    seen_gene_ids: Set[int],
+    seen_gene_ids: set[int],
     new_tokens: Sequence[int],
     compiled: CompiledResidualMaskSet,
     *,
-    pad_token_id: Optional[int] = None,
-    on_new_gene: Optional[Any] = None,
+    pad_token_id: int | None = None,
+    on_new_gene: Any | None = None,
 ) -> str:
     """Advance ``(state, seen_gene_ids)`` incrementally over ``new_tokens`` in O(len(new_tokens))."""
     for raw_tid in new_tokens:
@@ -477,10 +770,10 @@ def _fsm_step_state(
     generated_ids: Sequence[int],
     compiled: CompiledResidualMaskSet,
     *,
-    pad_token_id: Optional[int] = None,
-) -> Tuple[str, Set[int]]:
+    pad_token_id: int | None = None,
+) -> tuple[str, set[int]]:
     """Derive current FSM state and seen gene token IDs deterministically from prefix."""
-    seen_gene_ids: Set[int] = set()
+    seen_gene_ids: set[int] = set()
     state = _advance_fsm_tokens(
         _STATE_INITIAL,
         seen_gene_ids,
@@ -500,41 +793,68 @@ class ConstrainedStepProcessor:
         prompt_len: int,
         tokenizer: Any,
         apply_constraint: bool = True,
-        compiled: Optional[CompiledResidualMaskSet] = None,
+        compiled: CompiledResidualMaskSet | None = None,
         top_logprobs_k: int = 5,
         record_mask_hashes: bool = False,
-        gpu_static_cache: Optional[Dict[Tuple[str, str], Dict[str, torch.Tensor]]] = None,
+        gpu_static_cache: dict[tuple[str, str], dict[str, torch.Tensor]] | None = None,
         collect_telemetry: bool = True,
     ) -> None:
+        if isinstance(prompt_len, (bool, np.bool_)):
+            raise TypeError("prompt_len must be a non-negative integer, got bool")
+        if isinstance(prompt_len, (complex, np.complexfloating)):
+            raise TypeError("prompt_len must be a non-negative integer, got complex")
+        if not isinstance(prompt_len, (int, np.integer)):
+            raise TypeError(f"prompt_len must be a non-negative integer, got {type(prompt_len).__name__}")
+        prompt_len_int = int(prompt_len)
+        if prompt_len_int < 0:
+            raise ValueError(f"prompt_len must be non-negative, got {prompt_len_int}")
+        for flag_name, flag_value in (
+            ("apply_constraint", apply_constraint),
+            ("record_mask_hashes", record_mask_hashes),
+            ("collect_telemetry", collect_telemetry),
+        ):
+            if not isinstance(flag_value, (bool, np.bool_)):
+                raise TypeError(f"{flag_name} must be a bool, got {type(flag_value).__name__}")
+        if compiled is not None and not isinstance(compiled, CompiledResidualMaskSet):
+            raise TypeError(f"compiled must be a CompiledResidualMaskSet, got {type(compiled).__name__}")
+        if isinstance(top_logprobs_k, (bool, np.bool_)):
+            raise TypeError("top_logprobs_k must be a positive integer, got bool")
+        if isinstance(top_logprobs_k, (complex, np.complexfloating)):
+            raise TypeError("top_logprobs_k must be a positive integer, got complex")
+        if not isinstance(top_logprobs_k, (int, np.integer)):
+            raise TypeError(f"top_logprobs_k must be a positive integer, got {type(top_logprobs_k).__name__}")
+        top_logprobs_int = int(top_logprobs_k)
+        if top_logprobs_int <= 0:
+            raise ValueError(f"top_logprobs_k must be positive, got {top_logprobs_int}")
         if apply_constraint and compiled is None:
             raise ValueError("compiled mask set is required when apply_constraint=True")
-        self.prompt_len = int(prompt_len)
+        self.prompt_len = prompt_len_int
         self.tokenizer = tokenizer
         self.apply_constraint = bool(apply_constraint)
         self.compiled = compiled
-        self.top_logprobs_k = max(1, int(top_logprobs_k))
+        self.top_logprobs_k = top_logprobs_int
         self.record_mask_hashes = bool(record_mask_hashes)
         self.collect_telemetry = bool(collect_telemetry)
         self._gpu_static_cache = gpu_static_cache if gpu_static_cache is not None else {}
-        self.pad_token_id: Optional[int] = getattr(tokenizer, "pad_token_id", None)
+        self.pad_token_id: int | None = getattr(tokenizer, "pad_token_id", None)
 
         self._batch_size: int = 0
-        self.mask_observations_by_row: List[List[Dict[str, Any]]] = []
-        self._observed_prefixes_by_row: List[Set[int]] = []
-        self.vetoed_top1_steps_by_row: List[int] = []
-        self.vetoed_top1_examples_by_row: List[List[Dict[str, Any]]] = []
+        self.mask_observations_by_row: list[list[dict[str, Any]]] = []
+        self._observed_prefixes_by_row: list[set[int]] = []
+        self.vetoed_top1_steps_by_row: list[int] = []
+        self.vetoed_top1_examples_by_row: list[list[dict[str, Any]]] = []
 
-        self._prev_log_probs_rows: Optional[torch.Tensor] = None
-        self._pending_step_meta_by_row: List[Optional[Dict[str, Any]]] = []
-        self.step_records_by_row: List[List[Dict[str, Any]]] = []
+        self._prev_log_probs_rows: torch.Tensor | None = None
+        self._pending_step_meta_by_row: list[dict[str, Any] | None] = []
+        self.step_records_by_row: list[list[dict[str, Any]]] = []
 
-        self._row_states: List[str] = []
-        self._row_seen_sets: List[Set[int]] = []
-        self._row_processed_lens: List[int] = []
-        self._row_gene_masks: Optional[torch.Tensor] = None
-        self._batch_allowed_buf: Optional[torch.Tensor] = None
-        self._gpu_masks_device: Optional[torch.device] = None
-        self._gpu_masks: Optional[Dict[str, torch.Tensor]] = None
+        self._row_states: list[str] = []
+        self._row_seen_sets: list[set[int]] = []
+        self._row_processed_lens: list[int] = []
+        self._row_gene_masks: torch.Tensor | None = None
+        self._batch_allowed_buf: torch.Tensor | None = None
+        self._gpu_masks_device: torch.device | None = None
+        self._gpu_masks: dict[str, torch.Tensor] | None = None
 
     def _ensure_batch_state(self, batch_size: int) -> None:
         if self._batch_size == 0:
@@ -551,7 +871,7 @@ class ConstrainedStepProcessor:
         elif batch_size != self._batch_size:
             raise ValueError(f"Batch size changed mid-generation: {self._batch_size} -> {batch_size}")
 
-    def _ensure_gpu_masks(self, batch_size: int, vocab_size: int, device: torch.device) -> Dict[str, torch.Tensor]:
+    def _ensure_gpu_masks(self, batch_size: int, vocab_size: int, device: torch.device) -> dict[str, torch.Tensor]:
         assert self.compiled is not None
         comp = self.compiled
         if self._gpu_masks is None or self._gpu_masks_device != device:
@@ -586,7 +906,7 @@ class ConstrainedStepProcessor:
         self,
         row_idx: int,
         row_tokens_tensor: torch.Tensor,
-        gene_base_mask: Optional[torch.Tensor],
+        gene_base_mask: torch.Tensor | None,
     ) -> int:
         assert self.compiled is not None
         comp = self.compiled
@@ -619,7 +939,7 @@ class ConstrainedStepProcessor:
             self._row_processed_lens[row_idx] = cur_gen_len
         return cur_gen_len
 
-    def _mask_for_state_bytes(self, state: str, seen_gene_ids: Set[int]) -> Tuple[bytes, int, bool, bool]:
+    def _mask_for_state_bytes(self, state: str, seen_gene_ids: set[int]) -> tuple[bytes, int, bool, bool]:
         assert self.compiled is not None
         comp = self.compiled
         if state == _STATE_INITIAL:
@@ -678,7 +998,7 @@ class ConstrainedStepProcessor:
             gene_base_bool = gpu_masks["GENE_BASE"]
             stop_only_bool = gpu_masks[_STATE_STOPPED]
 
-            cur_lens: List[int] = []
+            cur_lens: list[int] = []
             for b in range(batch_size):
                 cur_len = self._advance_row_incremental(b, gen_tensor[b], gene_base_bool)
                 cur_lens.append(cur_len)
@@ -780,7 +1100,7 @@ class ConstrainedStepProcessor:
         *,
         raw_text: str,
         allowed_genes_set: frozenset[str],
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         gen_list = [int(x) for x in generated_ids]
         records = list(self.step_records_by_row[row_idx])
         if (
@@ -801,7 +1121,7 @@ class ConstrainedStepProcessor:
         mean_entropy = float(sum(r["entropy"] for r in records) / len(records)) if records else 0.0
         min_margin = float(min(r["top1_top2_margin"] for r in records)) if records else 0.0
 
-        gene_logprobs: Dict[str, float] = {}
+        gene_logprobs: dict[str, float] = {}
         if self.compiled is not None:
             sign_prefix = ""
             for rec in records:
@@ -819,7 +1139,7 @@ class ConstrainedStepProcessor:
                 elif tid not in self.compiled.space_ids:
                     sign_prefix = ""
 
-        telemetry: Dict[str, Any] = {
+        telemetry: dict[str, Any] = {
             "mean_token_logprob": round(mean_lp, 6),
             "mean_token_entropy": round(mean_entropy, 6),
             "min_token_margin": round(min_margin, 6),
@@ -901,8 +1221,52 @@ class ConstrainedStepProcessor:
         *,
         raw_texts: Sequence[str],
         allowed_genes_set: frozenset[str],
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Finalize every row in a generated batch symmetrically."""
+        if isinstance(generated_rows, (str, bytes)) or not isinstance(
+            generated_rows, Sequence
+        ):
+            raise TypeError(
+                f"generated_rows must be a sequence of rows, got {type(generated_rows).__name__}"
+            )
+        if isinstance(raw_texts, (str, bytes)) or not isinstance(raw_texts, Sequence):
+            raise TypeError(
+                f"raw_texts must be a sequence of strings, got {type(raw_texts).__name__}"
+            )
+        if len(generated_rows) != len(raw_texts):
+            raise ValueError(
+                f"generated_rows and raw_texts length mismatch: {len(generated_rows)} != {len(raw_texts)}"
+            )
+        for _bi, (_row, _text) in enumerate(zip(generated_rows, raw_texts, strict=True)):
+            if isinstance(_row, (str, bytes)) or not isinstance(_row, Sequence):
+                raise TypeError(
+                    f"generated_rows[{_bi}] must be a sequence of token ids, got {type(_row).__name__}"
+                )
+            if not isinstance(_text, str):
+                raise TypeError(
+                    f"raw_texts[{_bi}] must be a string, got {type(_text).__name__}"
+                )
+            for _ti, _tok in enumerate(_row):
+                if isinstance(_tok, (bool, np.bool_)) or not isinstance(
+                    _tok, (int, np.integer)
+                ):
+                    raise TypeError(
+                        f"generated_rows[{_bi}][{_ti}] must be an integer token id, "
+                        f"got {type(_tok).__name__}"
+                    )
+                if int(_tok) < 0:
+                    raise ValueError(
+                        f"generated_rows[{_bi}][{_ti}] must be non-negative, got {int(_tok)}"
+                    )
+        if not isinstance(allowed_genes_set, frozenset):
+            raise TypeError(
+                f"allowed_genes_set must be a frozenset, got {type(allowed_genes_set).__name__}"
+            )
+        for _gene in sorted(allowed_genes_set, key=repr):
+            if not isinstance(_gene, str):
+                raise TypeError(
+                    f"allowed_genes_set must contain only strings, got {type(_gene).__name__}"
+                )
         self._ensure_batch_state(len(generated_rows))
         return [
             self._finalize_row(
@@ -915,8 +1279,8 @@ class ConstrainedStepProcessor:
         ]
 
 
-def _trim_at_stop_tokens(generated_ids: Sequence[int], stop_ids: frozenset[int]) -> List[int]:
-    out: List[int] = []
+def _trim_at_stop_tokens(generated_ids: Sequence[int], stop_ids: frozenset[int]) -> list[int]:
+    out: list[int] = []
     for tid in generated_ids:
         val = int(tid)
         out.append(val)
@@ -935,20 +1299,50 @@ class CellGemmaPlusEngine:
         dtype: str = "bfloat16",
         allow_cpu: bool = False,
     ) -> None:
+        if not isinstance(dtype, str):
+            raise TypeError(f"dtype must be a string, got {type(dtype).__name__}")
+        if dtype not in ("bfloat16", "float16", "float32"):
+            raise ValueError(f"dtype must be one of 'bfloat16', 'float16', 'float32', got {dtype!r}")
+        if not isinstance(allow_cpu, bool):
+            raise TypeError(f"allow_cpu must be a bool, got {type(allow_cpu).__name__}")
+        if model_dir is not None:
+            if not isinstance(model_dir, (str, Path)):
+                raise TypeError(f"model_dir must be a string or pathlib.Path, got {type(model_dir).__name__}")
+            if isinstance(model_dir, str) and not model_dir.strip():
+                raise ValueError("model_dir must be non-empty")
         self.model_source = model_dir if model_dir is not None else default_model_source()
-        self.model_dir = resolve_model_dir(self.model_source)
+        self._model_dir: Path | None = None
         self.dtype_name = dtype
         self.allow_cpu = allow_cpu
         self.tokenizer: Any = None
         self.model: Any = None
         self.device_strategy: str = "unloaded"
-        self._compiled_cache: Dict[Tuple[str, bool, str], CompiledResidualMaskSet] = {}
-        self._gpu_static_cache: Dict[Tuple[str, str], Dict[str, torch.Tensor]] = {}
-        self._decoder_cache: Dict[str, DecoderAssets] = {}
-        self._kg_sentences: Optional[Dict[str, str]] = None
+        self._compiled_cache: dict[tuple[str, bool, str], CompiledResidualMaskSet] = {}
+        self._gpu_static_cache: dict[tuple[str, str], dict[str, torch.Tensor]] = {}
+        self._decoder_cache: dict[str, DecoderAssets] = {}
+        self._kg_sentences: dict[str, str] | None = None
 
-    def ensure_loaded(self, requested_dtype: Optional[str] = None) -> None:
-        dtype_name = requested_dtype or self.dtype_name
+    @property
+    def model_dir(self) -> Path:
+        if self._model_dir is None:
+            self._model_dir = resolve_model_dir(self.model_source)
+        return self._model_dir
+
+    @model_dir.setter
+    def model_dir(self, value: str | Path) -> None:
+        self._model_dir = Path(value)
+
+    def ensure_loaded(self, requested_dtype: str | None = None) -> None:
+        if requested_dtype is not None:
+            if not isinstance(requested_dtype, str):
+                raise TypeError(
+                    f"requested_dtype must be a string or None, got {type(requested_dtype).__name__}"
+                )
+            if requested_dtype not in ("bfloat16", "float16", "float32"):
+                raise ValueError(
+                    f"requested_dtype must be one of 'bfloat16', 'float16', 'float32', got {requested_dtype!r}"
+                )
+        dtype_name = requested_dtype if requested_dtype is not None else self.dtype_name
         if self.model is not None:
             if dtype_name != self.dtype_name:
                 raise RuntimeError(f"Already loaded in {self.dtype_name!r}, requested {dtype_name!r}")
@@ -979,23 +1373,14 @@ class CellGemmaPlusEngine:
             free_bytes, total_bytes = torch.cuda.mem_get_info(0)
             weight_bytes = 15_500_000_000
             if index_path.exists():
-                weight_bytes = int(json.loads(index_path.read_text(encoding="utf-8")).get("metadata", {}).get("total_size", weight_bytes))
-            # The gate uses the full checkpoint size, but the model's tied
-            # output head dominates it (~2.9 GB); actual weights are smaller.
-            # Measure the real weight size so a nearly-free GPU is not needlessly offloaded.
+                weight_bytes = _checkpoint_index_total_size(index_path, weight_bytes)
+            # The index total can overstate unique payload when tied tensors
+            # are represented more than once. Measure unique tensor headers,
+            # without loading tensor data, so a nearly-free GPU is not
+            # needlessly offloaded.
             actual_weight_bytes = weight_bytes
-            try:
-                from safetensors import safe_open
-                total = 0
-                for shard in sorted(self.model_dir.glob("*.safetensors")):
-                    with safe_open(str(shard), framework="pt") as f:
-                        for k in f.keys():
-                            t = f.get_tensor(k)
-                            total += t.numel() * t.element_size()
-                            del t
-                actual_weight_bytes = total
-            except Exception:
-                pass
+            with contextlib.suppress(Exception):
+                actual_weight_bytes = checkpoint_weight_bytes_from_metadata(self.model_dir)
             require_full_gpu = os.environ.get("CELLGEMMA_REQUIRE_FULL_GPU", "").strip().lower() in ("1", "true", "yes")
             if require_full_gpu and free_bytes < actual_weight_bytes + int(2.5 * 1024**3):
                 raise RuntimeError(
@@ -1040,12 +1425,16 @@ class CellGemmaPlusEngine:
             self.device_strategy += f" [devices: {', '.join(devices)}]"
 
     def get_decoder_assets(self, dataset: str) -> DecoderAssets:
-        ds = str(dataset).strip().lower()
+        if not isinstance(dataset, str):
+            raise TypeError(f"dataset must be a string, got {type(dataset).__name__}")
+        ds = dataset.strip().lower()
+        if not ds:
+            raise ValueError("dataset must be a non-empty string")
         if ds not in self._decoder_cache:
             self._decoder_cache[ds] = load_decoder_assets(ds, self.model_dir)
         return self._decoder_cache[ds]
 
-    def get_kg_sentences(self) -> Dict[str, str]:
+    def get_kg_sentences(self) -> dict[str, str]:
         if self._kg_sentences is None:
             self._kg_sentences = load_kg_sentences(self.model_dir)
         return self._kg_sentences
@@ -1058,7 +1447,26 @@ class CellGemmaPlusEngine:
         prevent_duplicate_genes: bool,
         logits_vocab_size: int,
     ) -> CompiledResidualMaskSet:
-        key = (dataset, bool(prevent_duplicate_genes), canonical_digest(sorted(allowed_genes)))
+        if not isinstance(dataset, str):
+            raise TypeError(f"dataset must be a string, got {type(dataset).__name__}")
+        ds = dataset.strip().lower()
+        if not ds:
+            raise ValueError("dataset must be a non-empty string")
+        if isinstance(allowed_genes, (str, bytes)) or not isinstance(
+            allowed_genes, (list, tuple, set, frozenset)
+        ):
+            raise TypeError(
+                "allowed_genes must be a sequence of strings, got "
+                f"{type(allowed_genes).__name__}"
+            )
+        for i, gene in enumerate(allowed_genes):
+            if not isinstance(gene, str):
+                raise TypeError(
+                    f"allowed_genes[{i}] must be a string, got {type(gene).__name__}"
+                )
+            if not gene.strip():
+                raise ValueError(f"allowed_genes[{i}] must be non-empty")
+        key = (ds, bool(prevent_duplicate_genes), canonical_digest(sorted(allowed_genes)))
         cached = self._compiled_cache.get(key)
         if cached is None or cached.logits_vocab_size != logits_vocab_size:
             cached = compile_residual_mask_set(
@@ -1077,9 +1485,33 @@ class CellGemmaPlusEngine:
         *,
         allowed_genes: Sequence[str],
         dataset: str,
-        config: Optional[RunConfig] = None,
-    ) -> List[Dict[str, Any]]:
+        config: RunConfig | None = None,
+    ) -> list[dict[str, Any]]:
         """Run single or multi-sample batched Stage-1 generation with optional FSM mask."""
+        if not isinstance(turn_wrapped_prompt, str):
+            raise TypeError(
+                f"turn_wrapped_prompt must be a string, got {type(turn_wrapped_prompt).__name__}"
+            )
+        if config is not None and not isinstance(config, RunConfig):
+            raise TypeError(f"config must be a RunConfig or None, got {type(config).__name__}")
+        if not isinstance(dataset, str):
+            raise TypeError(f"dataset must be a string, got {type(dataset).__name__}")
+        if not dataset.strip():
+            raise ValueError("dataset must be a non-empty string")
+        if isinstance(allowed_genes, (str, bytes)) or not isinstance(
+            allowed_genes, (list, tuple, set, frozenset)
+        ):
+            raise TypeError(
+                "allowed_genes must be a sequence of strings, got "
+                f"{type(allowed_genes).__name__}"
+            )
+        for i, gene in enumerate(allowed_genes):
+            if not isinstance(gene, str):
+                raise TypeError(
+                    f"allowed_genes[{i}] must be a string, got {type(gene).__name__}"
+                )
+            if not gene.strip():
+                raise ValueError(f"allowed_genes[{i}] must be non-empty")
         cfg = config or RunConfig()
         self.ensure_loaded(cfg.dtype)
         from transformers import LogitsProcessorList
@@ -1111,7 +1543,7 @@ class CellGemmaPlusEngine:
             gpu_static_cache=self._gpu_static_cache,
             collect_telemetry=cfg.collect_telemetry,
         )
-        gen_kwargs: Dict[str, Any] = {
+        gen_kwargs: dict[str, Any] = {
             "input_ids": input_ids,
             "attention_mask": attention_mask,
             "max_new_tokens": cfg.max_new_tokens,
@@ -1140,9 +1572,9 @@ class CellGemmaPlusEngine:
             torch.cuda.synchronize()
         wall_s = time.perf_counter() - t0
 
-        raw_gen_rows: List[List[int]] = []
-        raw_texts: List[str] = []
-        stopped_flags: List[bool] = []
+        raw_gen_rows: list[list[int]] = []
+        raw_texts: list[str] = []
+        stopped_flags: list[bool] = []
         for b in range(int(out_ids.shape[0])):
             row_ids = _trim_at_stop_tokens(out_ids[b, prompt_len:].tolist(), compiled.stop_ids)
             stopped_flags.append(bool(row_ids and row_ids[-1] in compiled.stop_ids))
@@ -1174,10 +1606,37 @@ class CellGemmaPlusEngine:
         control: ControlCellState,
         perturbation: AnyPerturbation,
         *,
-        config: Optional[RunConfig] = None,
-        effective_len_floor: Optional[int] = None,
-    ) -> List[PredictionBundle]:
+        config: RunConfig | None = None,
+        effective_len_floor: int | None = None,
+    ) -> list[PredictionBundle]:
         """Run batched FSM-constrained Stage-1 generation + Stage-2 reconstruction."""
+        # Validate effective_len_floor upfront (as predict_wiener does) so
+        # malformed values fail before asset loading/generation rather than
+        # only inside reconstruct_expression after candidates are generated.
+        if effective_len_floor is not None:
+            effective_len_floor = _require_nonnegative_int(
+                effective_len_floor, "effective_len_floor"
+            )
+        if not isinstance(control, ControlCellState):
+            raise TypeError(
+                f"control must be a ControlCellState, got {type(control).__name__}"
+            )
+        if not isinstance(
+            perturbation,
+            (
+                GeneticPerturbation,
+                CombinatorialPerturbation,
+                SmallMoleculePerturbation,
+                ClinicalPerturbation,
+            ),
+        ):
+            raise TypeError(
+                "perturbation must be a SmallMoleculePerturbation, GeneticPerturbation, "
+                "ClinicalPerturbation, or CombinatorialPerturbation, got "
+                f"{type(perturbation).__name__}"
+            )
+        if config is not None and not isinstance(config, RunConfig):
+            raise TypeError(f"config must be a RunConfig or None, got {type(config).__name__}")
         cfg = config or RunConfig()
         assets = self.get_decoder_assets(control.dataset)
         kg = self.get_kg_sentences()
@@ -1188,7 +1647,7 @@ class CellGemmaPlusEngine:
             dataset=control.dataset,
             config=cfg,
         )
-        out: List[PredictionBundle] = []
+        out: list[PredictionBundle] = []
         for cand in raw_cands:
             recon = reconstruct_expression(
                 cand["raw_text"],
@@ -1223,9 +1682,27 @@ class CellGemmaPlusEngine:
         effective_len_floor: int = 550,
         residual_weight: float = 0.5,
         wiener_tau: float = 1.0,
-        knockdown_remaining_fraction: Optional[float] = None,
+        knockdown_remaining_fraction: float | None = None,
     ) -> WienerEnsembleResult:
         """One-call zero-fit CellGemma+ pipeline: batched K-sample FSM + floor550 + Wiener."""
+        # Validate the downstream Wiener/length scalars upfront so malformed
+        # values fail before asset loading and batched generation; the
+        # generation scalars are enforced by RunConfig below.
+        if effective_len_floor is not None:
+            effective_len_floor = _require_nonnegative_int(
+                effective_len_floor, "effective_len_floor"
+            )
+        residual_weight = _require_finite_real(residual_weight, "residual_weight")
+        wiener_tau = _require_finite_real(wiener_tau, "wiener_tau")
+        if knockdown_remaining_fraction is not None:
+            knockdown_remaining_fraction = _require_finite_real(
+                knockdown_remaining_fraction, "knockdown_remaining_fraction"
+            )
+            if not (0.0 <= knockdown_remaining_fraction <= 1.0):
+                raise ValueError(
+                    "knockdown_remaining_fraction must be in [0, 1], got "
+                    f"{knockdown_remaining_fraction!r}"
+                )
         preds = self.predict_batch(
             control,
             perturbation,
