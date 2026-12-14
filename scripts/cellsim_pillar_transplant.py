@@ -33,7 +33,6 @@ import sys
 import time
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -55,7 +54,7 @@ from cellgemma_plus.virtual_cell import (
     verify_transition,
 )
 from cellgemma_plus.assets import compute_biophysical_kd_delta
-from cellgemma_plus.calibrate import score_lfc_predictions, paired_bootstrap_ci
+from cellgemma_plus.calibrate import score_lfc_predictions
 from build_embedding_cell import DECAY, GAIN, SPARSITY_K, STEPS, embedding_operator, load_panel, load_embeddings
 
 
@@ -63,9 +62,9 @@ from build_embedding_cell import DECAY, GAIN, SPARSITY_K, STEPS, embedding_opera
 # A. Signed operator: embedding geometry + DoRothEA overlay
 # ---------------------------------------------------------------------------
 
-def load_signed_edges(path: Path) -> Dict[Tuple[str, str], float]:
+def load_signed_edges(path: Path) -> dict[tuple[str, str], float]:
     """DoRothEA consensus signed edges keyed (source, target)."""
-    votes: Dict[Tuple[str, str], List[float]] = defaultdict(list)
+    votes: dict[tuple[str, str], list[float]] = defaultdict(list)
     with open(path, encoding="utf-8", newline="") as handle:
         for row in csv.DictReader(handle, delimiter="\t"):
             if "DoRothEA" not in row.get("sources", ""):
@@ -79,7 +78,7 @@ def load_signed_edges(path: Path) -> Dict[Tuple[str, str], float]:
             if not src or not tgt or src == tgt:
                 continue
             votes[(src, tgt)].append(1.0 if stim else -1.0)
-    edges: Dict[Tuple[str, str], float] = {}
+    edges: dict[tuple[str, str], float] = {}
     for key, signs in votes.items():
         vote = float(np.sign(np.sum(signs)))
         if vote != 0.0:
@@ -89,8 +88,8 @@ def load_signed_edges(path: Path) -> Dict[Tuple[str, str], float]:
 
 def signed_overlay_operator(
     embed: np.ndarray,
-    panel: List[str],
-    edges: Dict[Tuple[str, str], float],
+    panel: list[str],
+    edges: dict[tuple[str, str], float],
     gain: float = GAIN,
     decay: float = DECAY,
     signed_gain: float = 1.0,
@@ -145,13 +144,13 @@ def signed_overlay_operator(
 
 def compiled_responses(
     operator: np.ndarray,
-    panel: List[str],
-    genes: List[str],
+    panel: list[str],
+    genes: list[str],
     ctrl_expr: np.ndarray,
     steps: int = STEPS,
     kd_prior: bool = True,
     remaining_fraction: float = 0.20,
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """Run knockdowns through the compiled block; optionally apply the KD prior."""
     cell = ReferenceCell(operator, np.eye(len(panel)))
     rng = np.random.default_rng(0)
@@ -163,7 +162,7 @@ def compiled_responses(
     block = ExactTransitionBlock(cell)
     basal = np.ones(len(panel))
     control = replay_block(block, torch.from_numpy(basal.astype(np.float32)), steps)[-1].numpy().astype(np.float64)
-    responses: Dict[str, np.ndarray] = {}
+    responses: dict[str, np.ndarray] = {}
     for gene in genes:
         pos = panel.index(gene)
         shock = basal.copy()
@@ -184,12 +183,12 @@ def compiled_responses(
 # ---------------------------------------------------------------------------
 
 def ensemble_shrink(
-    responses_list: List[Dict[str, np.ndarray]],
-    genes: List[str],
+    responses_list: list[dict[str, np.ndarray]],
+    genes: list[str],
     tau: float = 1.0,
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """Per-gene Wiener SNR shrinkage across operator variants (mirrors Pillar I K=4)."""
-    out: Dict[str, np.ndarray] = {}
+    out: dict[str, np.ndarray] = {}
     for gene in genes:
         stack = np.stack([r[gene] for r in responses_list], axis=0).astype(np.float64)
         mu = np.mean(stack, axis=0)
@@ -223,7 +222,7 @@ def main() -> None:
     # Intersect with the decoder vocabulary so coordinates match the
     # unified benchmark (354 shared genes, not 383).
     mdg_path = MODEL_DIR / "decoders" / "k562" / "mean_delta_global.json"
-    cg_g2i: Dict[str, int] = {}
+    cg_g2i: dict[str, int] = {}
     if mdg_path.exists():
         mdg = json.loads(mdg_path.read_text(encoding="utf-8"))
         for g, i in mdg.items():
@@ -254,7 +253,7 @@ def main() -> None:
     base_time = time.perf_counter() - t0
     print(f"baseline compiled: {base_time:.1f}s")
 
-    def score_on(preds: Dict[str, np.ndarray], genes: List[str]) -> Dict[str, float]:
+    def score_on(preds: dict[str, np.ndarray], genes: list[str]) -> dict[str, float]:
         rows = []
         for gene in genes:
             if gene not in kd:

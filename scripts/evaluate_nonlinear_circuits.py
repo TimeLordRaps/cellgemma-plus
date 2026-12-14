@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from build_embedding_cell import load_embeddings, load_panel
-from cellgemma_plus.virtual_cell import CompiledCell, ReferenceCell, passes_trace_spec
+from cellgemma_plus.virtual_cell import ReferenceCell
 from generalization_sweep import build_operator, load_kd_lines, sign_vectors, sim_matrix
 from reviewer_baselines import boot_ci, per_kd_scores
 

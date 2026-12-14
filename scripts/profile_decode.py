@@ -23,10 +23,9 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import torch
-from transformers import LogitsProcessorList
 
 from cellgemma_plus.assets import build_pseudobulk_control, build_prompt
-from cellgemma_plus.fsm import CellGemmaPlusEngine, ConstrainedStepProcessor
+from cellgemma_plus.fsm import CellGemmaPlusEngine
 from cellgemma_plus.types import GeneticPerturbation, RunConfig
 
 MODEL_DIR = Path(os.environ.get("CELLGEMMA_MODEL_DIR", r"E:\models\cellgemma-e4b"))
@@ -36,7 +35,7 @@ N_DECODE = 256
 def bench(label: str, fn) -> float:
     torch.cuda.synchronize()
     t0 = time.perf_counter()
-    out = fn()
+    fn()
     torch.cuda.synchronize()
     dt = time.perf_counter() - t0
     print(f"{label}: {dt:.2f}s")

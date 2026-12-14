@@ -104,13 +104,18 @@ def main() -> None:
 
     results = []
     resps = {}
-    configs = []
-    for k in [8, 16, 32, 64, 128, len(panel) - 1]:
-        configs.append((f"k={k}", dict(k=k, baseline_mode="median", power=1.0)))
-    for bm in ["mean", "zero"]:
-        configs.append((f"baseline={bm}", dict(k=len(panel) - 1, baseline_mode=bm, power=1.0)))
-    for p in [0.5, 2.0]:
-        configs.append((f"power={p}", dict(k=len(panel) - 1, baseline_mode="median", power=p)))
+    configs = [
+        (f"k={k}", {"k": k, "baseline_mode": "median", "power": 1.0})
+        for k in [8, 16, 32, 64, 128, len(panel) - 1]
+    ]
+    configs.extend(
+        (f"baseline={bm}", {"k": len(panel) - 1, "baseline_mode": bm, "power": 1.0})
+        for bm in ["mean", "zero"]
+    )
+    configs.extend(
+        (f"power={p}", {"k": len(panel) - 1, "baseline_mode": "median", "power": p})
+        for p in [0.5, 2.0]
+    )
 
     for label, kw in configs:
         op = build(sim, signs, **kw)

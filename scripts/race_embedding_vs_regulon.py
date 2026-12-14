@@ -180,7 +180,6 @@ def main() -> None:
     # panel genes and compare fixed-point deltas to the measured deltas on the
     # shared gene symbols.
     compiled = compiled_fixed_point_deltas(spec, panel, kd)
-    index = spec.index
     _, pie_genes = load_panel_deltas()
     pie_pos = {g: i for i, g in enumerate(pie_genes)}
     shared = [g for g in panel if g in pie_pos]

@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import pathlib
 import sys
 import time
-from typing import Dict, List
 
 import numpy as np
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 import os
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 MD = os.environ.get("CELLGEMMA_MODEL_ID", "google/cellgemma-e4b")
 PIE = pathlib.Path(os.environ.get("CELLGEMMA_PIE_DIR", r"E:\models\benchmarks\pie_replogle") + "/preprocessed")
 CACHE_NPZ = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cellgemma_k562fold_cache.npz")
 BANK_NPZ = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cgp_bank_n900.npz")
 OUT_SHDR = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cgp_shdr_n900.npz")
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 from cellgemma_plus.assets import (
     build_prompt,
@@ -74,8 +74,8 @@ def main() -> None:
 
     # Pre-tokenize all N=900 prompts + locate shdr token ('\nSource:' first token right after pert_block)
     N = len(bank_idx)
-    prompt_ids: List[List[int]] = []
-    shdr_pos: List[int] = []
+    prompt_ids: list[list[int]] = []
+    shdr_pos: list[int] = []
     for rec_i in bank_idx.tolist():
         g = perts[rec_i]
         bp = build_prompt(
@@ -96,12 +96,12 @@ def main() -> None:
     # 1. Run 24 stratified train prompts through ALL 42 layers to measure exact sublayer RMS & pointer/bus spaces
     train_pos = [j for j in range(N) if not bool(bank["is_val"][j])]
     # 8 per lineage across bank train rows
-    picks_24: List[int] = []
+    picks_24: list[int] = []
     for c in ("hepg2", "jurkat", "rpe1"):
         c_js = [j for j in train_pos if ctxs[int(bank_idx[j])] == c][:16]
         picks_24.extend(c_js)
     # 48 total: first 24 for full-42-layer RMS + ptr fit, remaining 24 for Layer-23 ptr validation & extra fit!
-    cap: Dict[str, torch.Tensor] = {}
+    cap: dict[str, torch.Tensor] = {}
     hooks = []
     for l_idx in [23, 35, 36, 37, 38, 39, 40, 41]:
         lyr = model.model.layers[l_idx]
@@ -150,7 +150,7 @@ def main() -> None:
         )
     )
 
-    rms_acc: Dict[str, List[float]] = {
+    rms_acc: dict[str, list[float]] = {
         **{f"rms_h_in_{l}": [] for l in [23, 35, 36, 37, 38, 39, 40, 41]},
         "rms_hai_23": [],
         "rms_hai_35": [],
@@ -166,7 +166,7 @@ def main() -> None:
 
     print("=== 1. Measuring Exact Sublayer RMS & Layer-22/23 States on 24 Full-Layer Prompts ===", flush=True)
     with torch.inference_mode():
-        for k, j in enumerate(picks_24[:24]):
+        for _k, j in enumerate(picks_24[:24]):
             inp_t = torch.tensor([prompt_ids[j]], dtype=torch.long, device=dev)
             model.model(input_ids=inp_t, use_cache=False)
             for l_idx in [23, 35, 36, 37, 38, 39, 40, 41]:
@@ -229,7 +229,7 @@ def main() -> None:
     print(f"  U_v1 eig ratio min/max={e1[0]:.3f}/{e1[-1]:.1f} (top-32 mean={e1[:32].mean():.3f})", flush=True)
 
     # Collect next 24 prompts via fast early-stop Layer 23 for pointer training/validation, then extract ALL 900 x23_shdr!
-    cap23: Dict[str, torch.Tensor] = {}
+    cap23: dict[str, torch.Tensor] = {}
     def _stop_hook(m, inp, out):
         cap23["x23"] = inp[0][0].detach()
         raise _StopAt23()
@@ -241,10 +241,8 @@ def main() -> None:
     with torch.inference_mode():
         # Collect 24 extra sequences for pointer validation/fit
         for j in picks_24[24:]:
-            try:
+            with contextlib.suppress(_StopAt23):
                 model.model(input_ids=torch.tensor([prompt_ids[j]], dtype=torch.long, device=dev), use_cache=False)
-            except _StopAt23:
-                pass
             ptr_seqs.append((cap23["x23"].float().cpu().numpy(), shdr_pos[j]))
 
         # Fit w_shdr_ptr on first 36 seqs, evaluate on held-out 12 seqs!
@@ -258,7 +256,6 @@ def main() -> None:
         Xn = np.vstack(X_neg).astype(np.float64)
         # Heavy negative balance so false positives everywhere stay < -0.3
         wt_pos = len(Xn) / max(1, len(Xp))
-        Xtr_all = np.vstack([Xp, Xn])
         rhs = Xp.sum(0) * wt_pos - Xn.sum(0)
         # Weighted covariance: wt_pos * Xp^T Xp + Xn^T Xn
         C_ptr = wt_pos * (Xp.T @ Xp) + (Xn.T @ Xn) + 25.0 * np.eye(2560, dtype=np.float64)
@@ -272,17 +269,15 @@ def main() -> None:
         neg_norm = [v / scale_p for v in neg_mx]
         print(
             f"  Pointer heldout (12 prompts): shdr=[{min(pos_norm):+.3f},{max(pos_norm):+.3f}] | "
-            f"max_other_2114=[{min(neg_norm):+.3f},{max(neg_norm):+.3f}] | min_margin={min(p-n for p,n in zip(pos_norm, neg_norm)):+.3f}",
+            f"max_other_2114=[{min(neg_norm):+.3f},{max(neg_norm):+.3f}] | min_margin={min(p-n for p,n in zip(pos_norm, neg_norm, strict=True)):+.3f}",
             flush=True,
         )
 
         # Now extract ALL N=900 x23_shdr in ~0.10s/prompt using early stop!
         t_ex = time.perf_counter()
         for j in range(N):
-            try:
+            with contextlib.suppress(_StopAt23):
                 model.model(input_ids=torch.tensor([prompt_ids[j]], dtype=torch.long, device=dev), use_cache=False)
-            except _StopAt23:
-                pass
             x23_shdr[j] = cap23["x23"][shdr_pos[j]].half().cpu().numpy()
             if (j + 1) % 150 == 0 or (j + 1) == N:
                 torch.cuda.empty_cache()

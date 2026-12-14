@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 from pathlib import Path
 
@@ -39,10 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from build_embedding_cell import (
-    DECAY,
-    GAIN,
     SPARSITY_K,
-    STEPS,
     embedding_operator,
     load_embeddings,
     load_panel,
@@ -141,8 +137,7 @@ def main() -> None:
 
     untrained = None
     try:
-        import torch
-        from transformers import AutoConfig, Gemma3Config, Gemma3TextConfig
+        from transformers import Gemma3TextConfig
 
         cfg = Gemma3TextConfig()
         cfg.vocab_size = embed.shape[0] + 282240  # placeholder, replaced below

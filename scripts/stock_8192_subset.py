@@ -88,7 +88,6 @@ def main() -> None:
         )[0]
         lfc = bundle.reconstruction.predicted_lfc
         vec = [float(lfc[cg_g2i[g]]) for g in shared if g in cg_g2i]
-        n_tok = int(bundle.prompt.raw_token_count) if hasattr(bundle, "prompt") else -1
         cache[key] = {
             "lfc": vec,
             "generated_text_tokens": len(str(bundle.raw_text).split()),

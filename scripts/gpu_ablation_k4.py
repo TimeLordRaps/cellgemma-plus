@@ -73,7 +73,6 @@ def main() -> None:
             continue
         t0 = time.perf_counter()
         pert = GeneticPerturbation(gene, mode="knockdown")
-        b = build_prompt(pb, pert, assets.mean_deltas, kg_sentences=kg)
         bundles = engine.predict_batch(
             pb, pert,
             config=RunConfig(do_sample=True, temperature=0.7, max_new_tokens=512, seed=9100 + gi,

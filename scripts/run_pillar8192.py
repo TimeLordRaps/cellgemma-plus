@@ -74,8 +74,6 @@ def select_genes() -> list:
 
 def main() -> None:
     kd, pie_pos = load_measured()
-    meta = json.loads((PIE_DIR / "meta.json").read_text(encoding="utf-8"))
-    panel_genes = [g.upper() for g in meta["genes"]]
 
     cache: dict = {}
     if OUT.exists():

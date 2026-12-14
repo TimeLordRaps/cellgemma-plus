@@ -7,7 +7,7 @@ import json
 import pathlib
 import sys
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import numpy as np
 import torch
@@ -56,12 +56,12 @@ def main() -> None:
     kg = load_kg_sentences(MD)
 
     # Map (ctx, pert_upper) -> PIE row index
-    pair_to_row: Dict[Tuple[str, str], int] = {}
+    pair_to_row: dict[tuple[str, str], int] = {}
     for r in range(len(ctx_ids)):
         pair_to_row[(id2ctx[int(ctx_ids[r])], id2p[int(pert_ids[r])])] = int(r)
 
     # Load official train / val / test splits
-    records: List[Dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
     for split_name, fname in (("train", "train.json"), ("val", "val.json"), ("test", "test.json")):
         sp = json.loads((SPLIT_DIR / fname).read_text(encoding="utf-8"))
         for k_ctx, perts in sorted(sp.items()):
@@ -96,11 +96,11 @@ def main() -> None:
     tok.padding_side = "left"
 
     # Build tokenized prompts & exact h_pert slice index per record
-    prompts_full: List[str] = []
-    pre_lens: List[int] = []
-    pre_last_toks: List[int] = []
-    full_lens: List[int] = []
-    in_kg_flags: List[bool] = []
+    prompts_full: list[str] = []
+    pre_lens: list[int] = []
+    pre_last_toks: list[int] = []
+    full_lens: list[int] = []
+    in_kg_flags: list[bool] = []
     for rec in records:
         g = rec["pert"]
         kg_sent = kg.get(g)

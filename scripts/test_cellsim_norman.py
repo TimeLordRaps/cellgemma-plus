@@ -28,13 +28,12 @@ MODEL_DIR = Path(os.environ.get("CELLGEMMA_MODEL_DIR", r"E:\models\cellgemma-e4b
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from build_embedding_cell import DECAY, PIE_DIR, SPECTRAL_CAP, embedding_operator, load_panel
-from extend_panel_experiment import compiled_responses_general, load_embeddings_pooled, signed_operator_pc
+from build_embedding_cell import PIE_DIR, embedding_operator, load_panel
+from extend_panel_experiment import load_embeddings_pooled, signed_operator_pc
 
 
 def build_norman_deltas(panel: list[str]) -> dict[str, np.ndarray]:
     """Pseudobulk log1p CP10k deltas per single-guide perturbation, panel genes only."""
-    import scipy.sparse as sp
     from scipy.io import mmread
 
     genes = []
@@ -67,10 +66,8 @@ def build_norman_deltas(panel: list[str]) -> dict[str, np.ndarray]:
     print(f"matrix: {mat.shape}")
 
     # barcodes order = columns of the filtered matrix (10x convention)
-    barcodes = []
     with gzip.open(NORMAN_DIR / "identities.csv.gz", "rt") as f:
-        for row in csv.DictReader(f):
-            barcodes.append(row["cell_barcode"])
+        barcodes = [row["cell_barcode"] for row in csv.DictReader(f)]
     # identities file may not be in matrix column order; fall back to barcodes file if present
     bc_path = NORMAN_DIR / "barcodes.tsv.gz"
     if bc_path.exists():

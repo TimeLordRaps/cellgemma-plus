@@ -20,7 +20,6 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List
 
 import numpy as np
 
@@ -57,7 +56,7 @@ OUT = BENCH / "finish_cpu_scoring.json"
 MODEL_DIR = Path(r"E:\models\cellgemma-e4b")
 
 
-def compiled_responses(operator: np.ndarray, panel: List[str], genes: List[str], steps: int = STEPS) -> Dict[str, np.ndarray]:
+def compiled_responses(operator: np.ndarray, panel: list[str], genes: list[str], steps: int = STEPS) -> dict[str, np.ndarray]:
     cell = ReferenceCell(operator, np.eye(len(panel)))
     rng = np.random.default_rng(0)
     shocks = rng.normal(scale=0.25, size=(2, len(panel)))
@@ -67,7 +66,7 @@ def compiled_responses(operator: np.ndarray, panel: List[str], genes: List[str],
     block = ExactTransitionBlock(cell)
     basal = np.ones(len(panel))
     control = replay_block(block, torch.from_numpy(basal.astype(np.float32)), steps)[-1].numpy().astype(np.float64)
-    responses: Dict[str, np.ndarray] = {}
+    responses: dict[str, np.ndarray] = {}
     for gene in genes:
         pos = panel.index(gene)
         shock = basal.copy()
@@ -79,8 +78,8 @@ def compiled_responses(operator: np.ndarray, panel: List[str], genes: List[str],
 
 def propagated_signed_operator(
     embed: np.ndarray,
-    panel: List[str],
-    edges: Dict[tuple, float],
+    panel: list[str],
+    edges: dict[tuple, float],
     signed_gain: float = 1.0,
     k: int = SPARSITY_K,
     gain: float = GAIN,
@@ -98,15 +97,14 @@ def propagated_signed_operator(
     sim = unit @ unit.T
     baseline = float(np.median(sim))
     n = len(embed)
-    pos = {g: i for i, g in enumerate(panel)}
 
     # neighbor sets per panel gene (including self), by embedding cosine
-    neighbor_sets: List[List[str]] = []
+    neighbor_sets: list[list[str]] = []
     for i in range(n):
         order = np.argsort(-sim[i])[: n_neighbors + 1]
         neighbor_sets.append([panel[j] for j in order])
 
-    edges_by_source: Dict[str, List[tuple]] = {}
+    edges_by_source: dict[str, list[tuple]] = {}
     for (s2, t2), sign in edges.items():
         edges_by_source.setdefault(s2, []).append((t2, sign))
 
@@ -167,7 +165,7 @@ def propagated_signed_operator(
 
 
 def main() -> None:
-    results: Dict[str, object] = {}
+    results: dict[str, object] = {}
 
     # --- 8192 paired stats (already-complete GPU run) ---
     stock = json.loads(STOCK_8192.read_text(encoding="utf-8"))
@@ -206,7 +204,7 @@ def main() -> None:
     eval_genes = [measured[i] for i in order[len(order) // 2:]]
     print(f"panel {len(panel)}, shared {len(shared)}, measured {len(measured)}, fit {len(fit_genes)}, eval {len(eval_genes)}")
 
-    def score_on(preds: Dict[str, np.ndarray], genes: List[str]) -> Dict[str, float]:
+    def score_on(preds: dict[str, np.ndarray], genes: list[str]) -> dict[str, float]:
         rows_s = []
         for gene in genes:
             if gene not in kd:

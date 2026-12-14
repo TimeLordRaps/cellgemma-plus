@@ -7,7 +7,6 @@ import json
 import pathlib
 import sys
 import time
-from typing import Dict, List
 
 import numpy as np
 import torch
@@ -15,12 +14,12 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.models.gemma4.modeling_gemma4 import apply_rotary_pos_emb
 
 import os
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 MD = os.environ.get("CELLGEMMA_MODEL_ID", "google/cellgemma-e4b")
 PIE = pathlib.Path(os.environ.get("CELLGEMMA_PIE_DIR", r"E:\models\benchmarks\pie_replogle") + "/preprocessed")
 CACHE_NPZ = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cellgemma_k562fold_cache.npz")
 OUT_CALIB = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cgp_hw_calib.npz")
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 from cellgemma_plus.assets import (
     build_prompt,
@@ -83,9 +82,9 @@ def main() -> None:
     w_gene = model.lm_head.weight[common_tids].detach().float()  # [6083, 2560]
 
     # Pick 36 stratified non-K562 TRAIN prompts (12 per lineage)
-    picks: List[int] = []
+    picks: list[int] = []
     for c in ("hepg2", "jurkat", "rpe1"):
-        c_idxs = [i for i, (s, ct) in enumerate(zip(splits, ctxs)) if s == "train" and ct == c][:12]
+        c_idxs = [i for i, (s, ct) in enumerate(zip(splits, ctxs, strict=True)) if s == "train" and ct == c][:12]
         picks.extend(c_idxs)
     assert len(picks) == 36, f"Expected 36 picks, got {len(picks)}"
 
@@ -186,7 +185,7 @@ def main() -> None:
     # Set up clean read-only hooks (ALWAYS return None!)
     TARGET_LAYERS = [29, 35, 36, 37, 38, 39, 40, 41]
     FULL_QUERY_LAYERS = [29, 35, 41]
-    cap: Dict[str, torch.Tensor] = {}
+    cap: dict[str, torch.Tensor] = {}
 
     def _make_l23_hooks():
         sa23 = model.model.layers[23].self_attn
@@ -246,7 +245,6 @@ def main() -> None:
     k_labels_src = []
     k_prompt_id = []
     k23_all = []
-    v23_all = []
     span_masks_all = []
 
     sa23 = model.model.layers[23].self_attn
@@ -267,7 +265,6 @@ def main() -> None:
             cos23, sin23 = model.model.rotary_emb(x23.unsqueeze(0), pos, "full_attention")
             k23 = sa23.k_norm(sa23.k_proj(x23).view(1, T, 2, 512))
             k23 = apply_rotary_pos_emb(k23, cos23, sin23, unsqueeze_dim=2).transpose(1, 2)[0]  # [2, T, 512]
-            v23 = sa23.v_norm(sa23.v_proj(x23).view(1, T, 2, 512)).transpose(1, 2)[0]           # [2, T, 512]
             k23_rep = k23.repeat_interleave(4, dim=0).float()  # [8, T, 512]
 
             p0, p1 = rec["pert_span"]
@@ -356,7 +353,6 @@ def main() -> None:
     pid = np.array(k_prompt_id)
     tr_tok = pid < 24  # first 8 of each lineage? wait picks has 12 per lineage -> use indices % 12 < 8
     tr_tok = (pid % 12) < 8
-    te_tok = ~tr_tok
 
     h_pert_hd = least_heads[29]
     h_src_hd = least_heads[35]
@@ -382,12 +378,6 @@ def main() -> None:
             # Target after q_norm: q_norm(q_raw) = (q_raw / rms) * qn_w.
             # Notice rms scales with sqrt(512/384)*||q_raw||, independent of amplitude -> q_norm magnitude is FIXED by qn_w!
             # Wait: check exact q_norm ceiling! q_norm normalizes RMS(q) to 1 across 512 dims!!
-            q_des = tau * q_unrot  # cannot scale past RMS=1 without using qn_w ratio or extra residual norm! Wait: let's measure true rms-normalized dot!
-            purs = []
-            for pi in range(len(prompt_recs)):
-                if (pi % 12) < 8:
-                    continue
-                K_u = k23_all[pi][k_kv_idx].astype(np.float64).T  # [T, 384] -> fix shape!
             break
         return best_pur, best_tau
 

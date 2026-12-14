@@ -28,7 +28,7 @@ MODEL_DIR = Path(os.environ.get("CELLGEMMA_MODEL_DIR", r"E:\models\cellgemma-e4b
 PIE_DIR = Path(os.environ.get("PIE_REPLOGLE_DIR", r"E:\models\benchmarks\pie_replogle\preprocessed"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from cellgemma_plus.biological_cell import build_regulatory_cell, load_signed_regulon, DEFAULT_REGULON_TSV
+from cellgemma_plus.biological_cell import build_regulatory_cell, DEFAULT_REGULON_TSV
 
 
 def probe_embedding_geometry(spec, tokenizer, embed: np.ndarray, rng) -> dict:
@@ -47,11 +47,9 @@ def probe_embedding_geometry(spec, tokenizer, embed: np.ndarray, rng) -> dict:
         direct = [index[t] for t in genes if spec.cell.operator[index[t], pos] != 0.0]
         if not direct:
             continue
-        for t in direct:
-            target_dists.append(cos_dist(pos, t))
+        target_dists.extend(cos_dist(pos, t) for t in direct)
         others = [i for i in range(len(genes)) if i != pos]
-        for _ in range(min(len(direct), 10)):
-            random_dists.append(cos_dist(pos, rng.choice(others)))
+        random_dists.extend(cos_dist(pos, rng.choice(others)) for _ in range(min(len(direct), 10)))
     if not target_dists:
         return {"pairs": 0}
     target_mean = float(np.mean(target_dists))
@@ -67,7 +65,6 @@ def probe_embedding_geometry(spec, tokenizer, embed: np.ndarray, rng) -> dict:
 def probe_response_geometry(spec, rng) -> dict:
     """Correlate measured K562 knockdown deltas: DoRothEA target pairs vs random pairs."""
     meta = json.loads((PIE_DIR / "meta.json").read_text(encoding="utf-8"))
-    genes = [g.upper() for g in meta["genes"]]
     ctx_ids = np.load(PIE_DIR / "ctx_ids.npy")
     pert_ids = np.load(PIE_DIR / "pert_ids.npy")
     delta_p = np.load(PIE_DIR / "delta_p.npy")
@@ -148,8 +145,7 @@ def main() -> None:
     rng = np.random.default_rng(0)
     spec = build_regulatory_cell(DEFAULT_REGULON_TSV)
 
-    from transformers import AutoTokenizer, AutoModelForCausalLM
-    import torch
+    from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(str(MODEL_DIR), local_files_only=True)
 

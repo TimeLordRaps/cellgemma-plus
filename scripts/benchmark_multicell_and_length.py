@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
+from collections.abc import Sequence
 
 import numpy as np
 
 from cellgemma_plus import (
     CalibratedResidualHybrid,
     CellGemmaPlusEngine,
-    ControlCellState,
     GeneticPerturbation,
     PredictionBundle,
     RunConfig,
@@ -24,8 +23,6 @@ from cellgemma_plus import (
     build_pseudobulk_from_mapping,
     default_model_source,
     load_control_sample,
-    load_decoder_assets,
-    load_kg_sentences,
     reconstruct_expression,
     reconstruct_wiener_ensemble,
     score_lfc_predictions,
@@ -33,7 +30,7 @@ from cellgemma_plus import (
 from cellgemma_plus.cli import naive_baseline_reconstruct
 
 
-def _load_pie_tensors(pie_dir: Path) -> Tuple[Dict[str, Any], List[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _load_pie_tensors(pie_dir: Path) -> tuple[dict[str, Any], list[str], np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     meta = json.loads((pie_dir / "meta.json").read_text(encoding="utf-8"))
     pie_genes = [g.upper() for g in meta["genes"]]
     ctrl_means = np.load(pie_dir / "ctrl_means.npy")
@@ -53,7 +50,7 @@ def run_length_2048_ablation(
     dtype: str = "bfloat16",
     outfile: Path,
     cache_file: Path,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Compare Raw CellGemma (T=0.7) vs CellGemma+ on K562 at max_new_tokens=2048."""
     meta, pie_genes, _ctrl_means, ctx_ids, pert_ids, delta_p = _load_pie_tensors(pie_dir)
     cell0 = load_control_sample("k562", 0, model_dir=engine.model_dir)
@@ -71,7 +68,7 @@ def run_length_2048_ablation(
     c_idx = np.array([x[1] for x in common], dtype=np.int64)
     common_g2i = {x[2]: i for i, x in enumerate(common)}
 
-    cache: Dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
+    cache: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
     for idx, g in enumerate(perts, 1):
         if g in cache:
             print(f"[2048 {idx}/{len(perts)}] {g}: loaded from cache", flush=True)
@@ -127,8 +124,8 @@ def run_length_2048_ablation(
         "system_wiener_floor550_2048",
         "system_wiener_floor550_biokd_2048",
     )
-    scores: Dict[str, List[Dict[str, float]]] = {a: [] for a in arms}
-    defects: List[Dict[str, Any]] = []
+    scores: dict[str, list[dict[str, float]]] = {a: [] for a in arms}
+    defects: list[dict[str, Any]] = []
 
     for g in perts:
         pert = GeneticPerturbation(g, mode="knockdown")
@@ -188,7 +185,7 @@ def run_length_2048_ablation(
     summary = {
         arm: {
             m: round(float(np.nanmean([r[m] for r in rows])), 6)
-            for m in rows[0].keys()
+            for m in rows[0]
         }
         for arm, rows in scores.items()
     }
@@ -196,7 +193,7 @@ def run_length_2048_ablation(
     for arm, rows in scores.items():
         summary[arm]["gain_vs_raw_t0p7_2048"] = round(summary[arm]["pearson_delta"] - raw_p, 6)
         summary[arm]["wins_vs_raw_t0p7_2048"] = sum(
-            1 for a, r in zip(rows, scores["raw_cellgemma_readme_t0p7_2048"]) if a["pearson_delta"] > r["pearson_delta"]
+            1 for a, r in zip(rows, scores["raw_cellgemma_readme_t0p7_2048"], strict=True) if a["pearson_delta"] > r["pearson_delta"]
         )
         summary[arm]["n_perts"] = len(rows)
 
@@ -210,8 +207,8 @@ def _fit_k562_cross_cell_calibrators(
     engine: CellGemmaPlusEngine,
     *,
     pie_dir: Path,
-    k562_reports: Sequence[Tuple[Path, Path]],
-) -> Tuple[CalibratedResidualHybrid, CalibratedResidualHybrid]:
+    k562_reports: Sequence[tuple[Path, Path]],
+) -> tuple[CalibratedResidualHybrid, CalibratedResidualHybrid]:
     """Fit zero-shot cross-cell ridge calibrators strictly on K562 cohorts."""
     meta, pie_genes, _cm, ctx_ids, pert_ids, delta_p = _load_pie_tensors(pie_dir)
     pb_k562 = build_pseudobulk_control("k562", model_dir=engine.model_dir)
@@ -228,7 +225,7 @@ def _fit_k562_cross_cell_calibrators(
     common_g2i = {x[2]: i for i, x in enumerate(common)}
 
     all_obs, all_w, all_tidx = [], [], []
-    ms_vec: Optional[np.ndarray] = None
+    ms_vec: np.ndarray | None = None
     for rep_path, cache_path in k562_reports:
         perts = json.loads(rep_path.read_text(encoding="utf-8"))["perturbations"]
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
@@ -269,15 +266,15 @@ def run_multicell_validation(
     dtype: str = "bfloat16",
     outfile: Path,
     cache_file: Path,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Benchmark Raw T=0.7 vs CellGemma+ + K562 zero-shot transfer across unseen cell lines."""
     meta, pie_genes, ctrl_means, ctx_ids, pert_ids, delta_p = _load_pie_tensors(pie_dir)
     kg = engine.get_kg_sentences()
     xu = json.loads(xdataset_split_file.read_text(encoding="utf-8"))
     id_to_pert = {v: k.upper() for k, v in meta["pert_to_id"].items()}
-    cache: Dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
+    cache: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
 
-    per_cell_reports: Dict[str, Any] = {}
+    per_cell_reports: dict[str, Any] = {}
     for ds in datasets:
         assets = engine.get_decoder_assets(ds)
         ref_genes = tuple(sorted(assets.mean_deltas.keys()))
@@ -305,7 +302,7 @@ def run_multicell_validation(
             "k562_fit_zeroshot_no_kd",
             "k562_fit_zeroshot_biokd",
         )
-        scores: Dict[str, List[Dict[str, float]]] = {a: [] for a in arms}
+        scores: dict[str, list[dict[str, float]]] = {a: [] for a in arms}
         ctrl_sub = pb_ctrl.expression[c_idx]
 
         for p_i, g in enumerate(chosen, 1):
@@ -355,18 +352,18 @@ def run_multicell_validation(
             scores["k562_fit_zeroshot_biokd"].append(score_lfc_predictions(p_zs_bio, obs_y, t_idx))
 
         cell_sum = {
-            arm: {m: round(float(np.nanmean([r[m] for r in rows])), 6) for m in rows[0].keys()}
+            arm: {m: round(float(np.nanmean([r[m] for r in rows])), 6) for m in rows[0]}
             for arm, rows in scores.items()
         }
         raw_p = cell_sum["raw_t0p7_pseudobulk_unconstrained"]["pearson_delta"]
         for arm, rows in scores.items():
             cell_sum[arm]["gain_vs_raw"] = round(cell_sum[arm]["pearson_delta"] - raw_p, 6)
-            cell_sum[arm]["wins_vs_raw"] = sum(1 for a, r in zip(rows, scores["raw_t0p7_pseudobulk_unconstrained"]) if a["pearson_delta"] > r["pearson_delta"])
+            cell_sum[arm]["wins_vs_raw"] = sum(1 for a, r in zip(rows, scores["raw_t0p7_pseudobulk_unconstrained"], strict=True) if a["pearson_delta"] > r["pearson_delta"])
             cell_sum[arm]["n_perts"] = len(rows)
         per_cell_reports[ds] = {"perturbations": chosen, "summary": cell_sum, "per_perturbation": {g: {a: scores[a][i] for a in arms} for i, g in enumerate(chosen)}}
 
     # Pooled summary across all unseen cell lines (N = 12)
-    pooled: Dict[str, Any] = {}
+    pooled: dict[str, Any] = {}
     all_arms = list(per_cell_reports[datasets[0]]["summary"].keys())
     raw_all_rows = [per_cell_reports[ds]["per_perturbation"][g]["raw_t0p7_pseudobulk_unconstrained"] for ds in datasets for g in per_cell_reports[ds]["perturbations"]]
     for arm in all_arms:
@@ -376,7 +373,7 @@ def run_multicell_validation(
             for m in ("pearson_delta", "deg50_pearson", "deg50_pearson_excl_target", "precision_at_50", "rmse")
         }
         pooled[arm]["gain_vs_raw"] = round(pooled[arm]["pearson_delta"] - float(np.mean([r["pearson_delta"] for r in raw_all_rows])), 6)
-        pooled[arm]["wins_vs_raw"] = sum(1 for a, r in zip(rows, raw_all_rows) if a["pearson_delta"] > r["pearson_delta"])
+        pooled[arm]["wins_vs_raw"] = sum(1 for a, r in zip(rows, raw_all_rows, strict=True) if a["pearson_delta"] > r["pearson_delta"])
         pooled[arm]["n_perts"] = len(rows)
 
     out = {"datasets": list(datasets), "per_cell_line": per_cell_reports, "pooled_cross_cell_summary": pooled}

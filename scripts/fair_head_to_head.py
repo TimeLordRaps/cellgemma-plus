@@ -26,12 +26,10 @@ OUT = Path(os.environ.get("FAIR_HEAD_TO_HEAD_OUT", r"E:\models\benchmarks\pie_re
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from cellgemma_plus.assets import build_pseudobulk_control, load_control_sample
+from cellgemma_plus.assets import build_pseudobulk_control
 from cellgemma_plus.fsm import CellGemmaPlusEngine
 from cellgemma_plus.types import GeneticPerturbation, RunConfig
 from build_embedding_cell import (
-    DECAY,
-    STEPS,
     embedding_operator,
     load_embeddings,
     load_panel,
@@ -82,8 +80,6 @@ def main() -> None:
     engine = CellGemmaPlusEngine(model_dir=MODEL_DIR)
     engine.ensure_loaded()
     pb_ctrl = build_pseudobulk_control("k562", model_dir=MODEL_DIR)
-    assets = engine.get_decoder_assets("k562")
-    kg = engine.get_kg_sentences()
 
     cg_lfc: dict[str, list[float]] = {}
     cg_g2i = {g: j for j, g in enumerate(pb_ctrl.genes)}
@@ -122,7 +118,6 @@ def main() -> None:
     # Restrict every arm to the genes base CellGemma can actually predict, so
     # all three systems are scored on exactly the same coordinates.
     cg_genes = [g for g in shared if g in cg_g2i]
-    cg_shared_idx = np.array([shared.index(g) for g in cg_genes])
     cg_pie_idx = np.array([pie_pos[g] for g in cg_genes])
     cg_measured = [g for g in cg_lfc if g in kd]
 
@@ -149,7 +144,7 @@ def main() -> None:
 
     mdg = json.loads((MODEL_DIR / "decoders" / "k562" / "mean_delta_global.json").read_text(encoding="utf-8"))
     mdg_vec = np.array([float(mdg.get(g, 0.0)) for g in cg_genes])
-    mdg_score = score({g: mdg_vec for g in cg_measured}, kd, np.arange(len(cg_genes)), cg_pie_idx)
+    mdg_score = score(dict.fromkeys(cg_measured, mdg_vec), kd, np.arange(len(cg_genes)), cg_pie_idx)
 
     result = {
         "panel_size": len(cg_genes),

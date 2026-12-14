@@ -7,7 +7,7 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -37,8 +37,8 @@ from cellgemma_plus.assets import compute_biophysical_kd_delta
 from cellgemma_plus.cli import naive_baseline_reconstruct
 
 
-def _summarize_arm(rows: List[Dict[str, float]], ref_rows: List[Dict[str, float]] | None = None) -> Dict[str, Any]:
-    out: Dict[str, Any] = {
+def _summarize_arm(rows: list[dict[str, float]], ref_rows: list[dict[str, float]] | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
         "n": len(rows),
         "pearson_delta": round(float(np.mean([r["pearson_delta"] for r in rows])), 6),
         "deg50_pearson": round(float(np.mean([r["deg50_pearson"] for r in rows])), 6),
@@ -67,7 +67,7 @@ def run_tahoe(
     max_new_tokens: int = 512,
     k_ensemble: int = 4,
     dtype: str = "bfloat16",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     npz = np.load(tahoe_dir / "cvcl0023_5um_streamed.npz", allow_pickle=True)
     meta = json.loads((tahoe_dir / "preprocessed/meta.json").read_text(encoding="utf-8"))
     ctrl_means = np.load(tahoe_dir / "preprocessed/ctrl_means.npy")
@@ -88,7 +88,7 @@ def run_tahoe(
     held_idx = np.flatnonzero(npz["is_train"] == 0)
     cache_file = eval_dir / "tahoe_n20_cache.json"
     out_file = eval_dir / "tahoe_n20_results.json"
-    cache: Dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
+    cache: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
 
     for seq_i, r_i in enumerate(held_idx, 1):
         raw_name = str(npz["pert_names"][r_i])
@@ -151,7 +151,7 @@ def run_tahoe(
         print(f"[tahoe {seq_i}/{len(held_idx)}] {raw_name}: {cache[raw_name]['wall_s']:.1f}s", flush=True)
 
     arms = ("mean_shift_baseline", "raw_cellgemma_readme_t0p7", "raw_t0p7_pseudobulk", "wiener_zero_fit")
-    scores: Dict[str, List[Dict[str, float]]] = {a: [] for a in arms}
+    scores: dict[str, list[dict[str, float]]] = {a: [] for a in arms}
     for r_i in held_idx:
         raw_name = str(npz["pert_names"][r_i])
         drug_name = raw_name[:-6] if raw_name.endswith("_5.0uM") else raw_name
@@ -221,7 +221,7 @@ def run_k562_n50(
     max_new_tokens: int = 512,
     k_ensemble: int = 4,
     dtype: str = "bfloat16",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     cache_npz = np.load(eval_dir / "cellgemma_k562fold_cache.npz", allow_pickle=False)
     preds_npz = np.load(eval_dir / "cgp_k562_preds.npz", allow_pickle=False)
     ctrl_means = np.load(pie_dir / "preprocessed/ctrl_means.npy")
@@ -257,7 +257,7 @@ def run_k562_n50(
 
     cache_file = eval_dir / "k562_n50_cache.json"
     out_file = eval_dir / "k562_n50_results.json"
-    gen_cache: Dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
+    gen_cache: dict[str, Any] = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
 
     for seq_i, g in enumerate(sel_perts, 1):
         if g in gen_cache:
@@ -310,14 +310,14 @@ def run_k562_n50(
         "wiener_biokd_zero_fit",
         "calibrated_biokd_loo",
     )
-    scores: Dict[str, List[Dict[str, float]]] = {a: [] for a in arms}
-    wiener_vecs: List[np.ndarray] = []
+    scores: dict[str, list[dict[str, float]]] = {a: [] for a in arms}
+    wiener_vecs: list[np.ndarray] = []
     ms_vec = np.array([assets.mean_deltas[g] for g in common_genes], dtype=np.float32)
-    t_indices: List[int] = []
-    x0_targets: List[float] = []
+    t_indices: list[int] = []
+    x0_targets: list[float] = []
     Y_50 = Y_430[strat_pos]
 
-    for idx_i, (pos, g) in enumerate(zip(strat_pos, sel_perts)):
+    for idx_i, (pos, g) in enumerate(zip(strat_pos, sel_perts, strict=True)):
         t_gi = cg2i[g]
         t_indices.append(t_gi)
         x0_targets.append(float(ctrl_k562[t_gi]))

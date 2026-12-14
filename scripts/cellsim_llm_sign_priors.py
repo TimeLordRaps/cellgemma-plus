@@ -19,17 +19,21 @@ Pipeline:
   6. Compare to unsigned baseline and Pillar I.
 
 Usage:
-    python scripts/cellsim_llm_sign_priors.py
+    python scripts/cellsim_llm_sign_priors.py [--from-cache]
+
+    --from-cache  Reuse an existing probe cache (all 138 knockdowns present)
+                  and skip model loading entirely; CPU-only rescoring.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -46,7 +50,6 @@ import torch
 from cellgemma_plus.assets import (
     build_pseudobulk_control,
     build_prompt,
-    load_kg_sentences,
     parse_residual_tokens_audited,
 )
 from cellgemma_plus.calibrate import score_lfc_predictions
@@ -74,7 +77,28 @@ PROBE_TOKENS = 30  # short generation: ~15 signed emissions per knockdown
 ALPHA_GRID = (0.5, 1.0, 2.0, 4.0)  # sign overlay weight multiplier
 
 
-def load_measured() -> Tuple[Dict[str, np.ndarray], Dict[str, int]]:
+def decoder_shared_genes(
+    panel: list[str],
+    pie_pos: dict[str, int],
+    model_dir: Path = MODEL_DIR,
+) -> list[str]:
+    """Return panel ∩ PIE ∩ decoder-vocabulary genes in panel order.
+
+    This is the coordinate set used by the unified three-way benchmark. It is
+    deliberately separate from the knockdown-gene set: a measured knockdown can
+    be compiled/probed even when its own gene is absent from these coordinates.
+    """
+    decoder_path = model_dir / "decoders" / "k562" / "mean_delta_global.json"
+    if not decoder_path.exists():
+        raise FileNotFoundError(f"decoder vocabulary not found: {decoder_path}")
+    decoder_genes = {
+        str(gene).upper()
+        for gene in json.loads(decoder_path.read_text(encoding="utf-8"))
+    }
+    return [gene for gene in panel if gene in pie_pos and gene in decoder_genes]
+
+
+def load_measured() -> tuple[dict[str, np.ndarray], dict[str, int]]:
     meta = json.loads((PIE_DIR / "meta.json").read_text(encoding="utf-8"))
     pie_genes = [g.upper() for g in meta["genes"]]
     pie_pos = {g: i for i, g in enumerate(pie_genes)}
@@ -89,14 +113,14 @@ def load_measured() -> Tuple[Dict[str, np.ndarray], Dict[str, int]]:
 
 def run_sign_probes(
     engine: CellGemmaPlusEngine,
-    genes: List[str],
+    genes: list[str],
     cache_path: Path,
-) -> Dict[str, List[Tuple[str, float]]]:
+) -> dict[str, list[tuple[str, float]]]:
     """Run short constrained generations and parse signed gene emissions.
 
     Returns {source_gene: [(target_gene, sign), ...]} where sign is +1 or -1.
     """
-    cache: Dict[str, Any] = {}
+    cache: dict[str, Any] = {}
     if cache_path.exists():
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
 
@@ -105,7 +129,7 @@ def run_sign_probes(
     kg = engine.get_kg_sentences()
     gene_to_idx = {g: i for i, g in enumerate(pb_ctrl.genes)}
 
-    results: Dict[str, List[Tuple[str, float]]] = {}
+    results: dict[str, list[tuple[str, float]]] = {}
     for i, gene in enumerate(genes, 1):
         key = f"probe::{gene}"
         if key in cache:
@@ -133,11 +157,8 @@ def run_sign_probes(
 
         raw_text = raw[0]["raw_text"]
         audit = parse_residual_tokens_audited(raw_text, gene_to_idx)
-        signed_genes: List[Tuple[str, float]] = []
-        for g in audit.up_genes:
-            signed_genes.append((g, 1.0))
-        for g in audit.down_genes:
-            signed_genes.append((g, -1.0))
+        signed_genes: list[tuple[str, float]] = [(g, 1.0) for g in audit.up_genes]
+        signed_genes.extend((g, -1.0) for g in audit.down_genes)
 
         results[gene] = signed_genes
         cache[key] = [[t, s] for t, s in signed_genes]
@@ -148,20 +169,71 @@ def run_sign_probes(
     return results
 
 
+def load_sign_matrix_from_cache(
+    cache_path: Path,
+    genes: list[str],
+) -> dict[str, list[tuple[str, float]]]:
+    """Load every cached probe emission without constructing an LLM engine.
+
+    The cache must contain all requested genes. Failing loudly on an
+    incomplete cache prevents silently scoring a partial sign overlay.
+    """
+    if not cache_path.exists():
+        raise FileNotFoundError(f"probe cache not found: {cache_path}")
+
+    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    missing = [gene for gene in genes if f"probe::{gene}" not in cache]
+    if missing:
+        preview = ", ".join(missing[:5])
+        raise RuntimeError(
+            f"probe cache is incomplete: missing {len(missing)}/{len(genes)} "
+            f"knockdowns (first missing: {preview})"
+        )
+
+    sign_matrix: dict[str, list[tuple[str, float]]] = {}
+    for gene in genes:
+        entries: list[tuple[str, float]] = []
+        for target, sign in cache[f"probe::{gene}"]:
+            sign_value = float(sign)
+            if sign_value == 0.0:
+                continue
+            entries.append((str(target).upper(), 1.0 if sign_value > 0 else -1.0))
+        sign_matrix[gene] = entries
+    return sign_matrix
+
+
 def build_signed_operator(
     embed: np.ndarray,
-    panel: List[str],
-    sign_matrix: Dict[str, List[Tuple[str, float]]],
+    panel: list[str],
+    sign_matrix: dict[str, list[tuple[str, float]]],
     alpha: float,
     k: int = SPARSITY_K,
     gain: float = GAIN,
     decay: float = DECAY,
+    sign_convention: str = "response",
 ) -> np.ndarray:
     """Embedding operator with LLM-informed signed overlay.
 
     operator = (1 - decay) I + gain * (embedding_off + alpha * S)
     where S[target, source] carries the LLM-predicted sign.
+
+    Sign convention matters. The probe emits +1 for a target that goes UP when
+    the source is knocked down (its ``up_genes`` list; the Stage-2 decoder is
+    fed ``is_up=1.0`` for those). But the reference dynamics are
+    ``psi <- shock + A @ psi``, and a knockdown zeroes the source shock, so the
+    first-order response of a direct target is ``-A[target, source]``: an
+    up-regulated target requires a NEGATIVE edge. Adding the emission sign
+    directly therefore inverts every edge (this is the same convention as the
+    DoRothEA cell, where a +1 stimulation edge is a positive operator entry and
+    the target moves down under knockdown).
+
+    ``sign_convention="response"`` (default) negates the emission sign so the
+    knockdown response matches the probe. ``"edge"`` keeps the raw sign for
+    callers that already supply DoRothEA-style edge signs.
     """
+    if sign_convention not in ("response", "edge"):
+        raise ValueError(f"sign_convention must be 'response' or 'edge', got {sign_convention!r}")
+    edge_sign = -1.0 if sign_convention == "response" else 1.0
     unit = embed / np.maximum(np.linalg.norm(embed, axis=1, keepdims=True), 1e-12)
     sim = unit @ unit.T
     baseline = float(np.median(sim))
@@ -190,7 +262,7 @@ def build_signed_operator(
         for tgt, sign in targets:
             if tgt not in pos:
                 continue
-            S[pos[tgt], pos[src]] += sign
+            S[pos[tgt], pos[src]] += edge_sign * sign
             n_edges += 1
 
     interaction = off + alpha * S
@@ -205,10 +277,10 @@ def build_signed_operator(
 
 def compiled_responses(
     operator: np.ndarray,
-    panel: List[str],
-    genes: List[str],
+    panel: list[str],
+    genes: list[str],
     steps: int = STEPS,
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     cell = ReferenceCell(operator, np.eye(len(panel)))
     rng = np.random.default_rng(0)
     shocks = rng.normal(scale=0.25, size=(2, len(panel)))
@@ -219,7 +291,7 @@ def compiled_responses(
     block = ExactTransitionBlock(cell)
     basal = np.ones(len(panel))
     control = replay_block(block, torch.from_numpy(basal.astype(np.float32)), steps)[-1].numpy().astype(np.float64)
-    responses: Dict[str, np.ndarray] = {}
+    responses: dict[str, np.ndarray] = {}
     for gene in genes:
         pos = panel.index(gene)
         shock = basal.copy()
@@ -230,6 +302,14 @@ def compiled_responses(
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--from-cache",
+        action="store_true",
+        help="Load a complete existing probe cache and skip model loading.",
+    )
+    args = parser.parse_args()
+
     # Load data
     panel, ctrl_expr = load_panel(400)
     embed, panel = load_embeddings(panel)
@@ -237,11 +317,15 @@ def main() -> None:
     print(f"panel: {len(panel)} genes, embedding: {embed.shape}")
 
     kd, pie_pos = load_measured()
-    shared = [g for g in panel if g in pie_pos]
+    # Score on the unified benchmark coordinates (panel ∩ PIE ∩ decoder, 354
+    # genes) so results are directly comparable to Stock/Pillar I. Compilation
+    # and probes still cover every measured knockdown on the panel (138 genes),
+    # including sources absent from the scoring coordinates.
+    shared = decoder_shared_genes(panel, pie_pos, MODEL_DIR)
     shared_idx = np.array([panel.index(g) for g in shared])
     pie_idx = np.array([pie_pos[g] for g in shared])
-    measured = [g for g in shared if g in kd]
-    print(f"shared genes: {len(shared)}, measured knockdowns: {len(measured)}")
+    measured = [g for g in panel if g in pie_pos and g in kd]
+    print(f"unified scoring genes: {len(shared)}, measured knockdowns: {len(measured)}")
 
     # Fit/eval split
     rng = np.random.default_rng(1)
@@ -255,7 +339,7 @@ def main() -> None:
     base_resp = compiled_responses(base_op, panel, measured)
     print(f"baseline compiled: done")
 
-    def score_on(preds: Dict[str, np.ndarray], genes: List[str]) -> Dict[str, float]:
+    def score_on(preds: dict[str, np.ndarray], genes: list[str]) -> dict[str, float]:
         rows = []
         for gene in genes:
             if gene not in kd:
@@ -276,23 +360,31 @@ def main() -> None:
             "mean_rmse": round(float(np.mean([r["rmse"] for r in rows])), 6),
         }
 
-    results: Dict[str, Any] = {}
+    results: dict[str, Any] = {}
     results["baseline"] = {"fit": score_on(base_resp, fit_genes), "eval": score_on(base_resp, eval_genes)}
     print(f"baseline fit: {results['baseline']['fit']}")
     print(f"baseline eval: {results['baseline']['eval']}")
 
-    # Run LLM sign probes (short 30-token generations)
-    print(f"\n=== LLM sign probes ({PROBE_TOKENS} tokens each) ===")
-    engine = CellGemmaPlusEngine(MODEL_DIR, allow_cpu=False)
-    engine.ensure_loaded()
+    results["sign_convention"] = "response"
+    results["n_shared_genes"] = len(shared)
+    results["scoring_coordinates"] = "panel ∩ PIE ∩ decoder vocabulary"
+
+    # Load LLM sign probes, or reuse the complete cache when requested.
     probe_cache = Path(str(OUT).replace(".json", "_probe_cache.json"))
-    sign_matrix = run_sign_probes(engine, measured, probe_cache)
+    if args.from_cache:
+        print(f"\n=== LLM sign probes loaded from cache: {probe_cache} ===")
+        sign_matrix = load_sign_matrix_from_cache(probe_cache, measured)
+    else:
+        print(f"\n=== LLM sign probes ({PROBE_TOKENS} tokens each) ===")
+        engine = CellGemmaPlusEngine(MODEL_DIR, allow_cpu=False)
+        engine.ensure_loaded()
+        sign_matrix = run_sign_probes(engine, measured, probe_cache)
+        # Free the engine before building operators
+        del engine
+        torch.cuda.empty_cache()
+
     n_signed = sum(len(v) for v in sign_matrix.values())
     print(f"total signed emissions: {n_signed} across {len(sign_matrix)} knockdowns")
-
-    # Free the engine before building operators
-    del engine
-    torch.cuda.empty_cache()
 
     # Build signed operators and score
     for alpha in ALPHA_GRID:
@@ -305,10 +397,10 @@ def main() -> None:
         results[f"signed_alpha{alpha}"] = {"fit": f, "eval": e, "time_s": round(dt, 1)}
         print(f"alpha={alpha}: fit r={f.get('mean_pearson', float('nan')):+.4f} sign={f.get('mean_sign_acc', float('nan')):.4f} | eval r={e.get('mean_pearson', float('nan')):+.4f} sign={e.get('mean_sign_acc', float('nan')):.4f}")
 
-    # Best alpha on eval, then full 138
+    # Select alpha on the fit split only; eval remains an untouched check.
     candidates = {k: v for k, v in results.items() if k.startswith("signed_alpha")}
-    best_alpha = max(candidates, key=lambda k: candidates[k]["eval"].get("mean_pearson", -9))
-    print(f"\nbest alpha on eval: {best_alpha}")
+    best_alpha = max(candidates, key=lambda k: candidates[k]["fit"].get("mean_pearson", -9))
+    print(f"\nbest alpha on fit: {best_alpha}")
 
     alpha_val = float(best_alpha.replace("signed_alpha", ""))
     op_best = build_signed_operator(embed, panel, sign_matrix, alpha_val)

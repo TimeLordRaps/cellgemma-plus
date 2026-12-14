@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cellgemma_plus.calibrate import score_lfc_predictions
 from cellgemma_plus.virtual_cell import ReferenceCell
-from generalization_sweep import load_kd_lines, sign_vectors, sim_matrix
+from generalization_sweep import load_kd_lines
 from sweep_gain_cap_panel import load_panel_cached
 
 BASE = Path(r"E:\models\benchmarks\pie_replogle")

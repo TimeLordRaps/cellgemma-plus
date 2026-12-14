@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gc
 import json
 import math
@@ -12,7 +13,7 @@ import shutil
 import sys
 import time
 from collections import defaultdict
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 import numpy as np
 import torch
@@ -102,7 +103,7 @@ def _varimax(Phi: np.ndarray, gamma: float = 1.0, q: int = 18, tol: float = 1e-6
     return (Phi64 @ R).astype(np.float32)
 
 
-def _load_src(sd: pathlib.Path, pert_names: List[str]) -> Tuple[np.ndarray, np.ndarray]:
+def _load_src(sd: pathlib.Path, pert_names: list[str]) -> tuple[np.ndarray, np.ndarray]:
     emb = np.load(sd / "embeddings.npy")
     m = json.loads((sd / "meta.json").read_text(encoding="utf-8"))
     k2r = {str(k).upper(): i for i, k in enumerate(m["keys"])}
@@ -193,8 +194,8 @@ def main() -> None:
     assert np.all(ctxs[bank_idx] != "k562"), "K562 row found in bank_idx!"
     assert len(test_idx) == 430 and np.all(ctxs[test_idx] == "k562"), f"Unexpected test split len={len(test_idx)}"
 
-    nk_pert_set = set(perts[int(i)].upper() for i in nk_idx)
-    te_pert_set = set(perts[int(i)].upper() for i in test_idx)
+    nk_pert_set = {perts[int(i)].upper() for i in nk_idx}
+    te_pert_set = {perts[int(i)].upper() for i in test_idx}
     assert len(nk_pert_set & te_pert_set) == 0, "Leakage: test perts overlap train/val perts!"
 
     # 1. Fit 64-dim Varimax Regulons, Contractive A_GRN, & P_perp Encoders (Zero K562 Leakage)
@@ -276,7 +277,7 @@ def main() -> None:
     W_H, W_M = 0.55, 0.65
 
     # Check frozen prefix h_pert cell-line invariance across non-K562 contexts & map uniq_perts
-    gene_hp: Dict[str, np.ndarray] = {}
+    gene_hp: dict[str, np.ndarray] = {}
     hp_max_diff = 0.0
     for i, g in enumerate(perts):
         gu = g.upper()
@@ -329,7 +330,7 @@ def main() -> None:
         for cn, cid in meta["context_to_id"].items()
     }
 
-    def _build_pair(rec_i: int) -> Tuple[torch.Tensor, int, Tuple[int, int]]:
+    def _build_pair(rec_i: int) -> tuple[torch.Tensor, int, tuple[int, int]]:
         g = perts[rec_i]
         bp = build_prompt(
             pb_map[ctxs[rec_i]],
@@ -349,13 +350,12 @@ def main() -> None:
         pair = torch.tensor([ids + [plus_sp], ids + [minus_sp]], dtype=torch.long, device=dev)
         return pair, pg_end, (s_t0, s_t1)
 
-    tr_42: List[int] = []
+    tr_42: list[int] = []
     for ct in seen_ctxs:
-        c_all = [i for i, (s, c) in enumerate(zip(splits, ctxs)) if s == "train" and c == ct]
+        c_all = [i for i, (s, c) in enumerate(zip(splits, ctxs, strict=True)) if s == "train" and c == ct]
         tr_42.extend(c_all[:: max(1, len(c_all) // 14)][:14])
     val_all = [i for i, s in enumerate(splits) if s == "val"]
     val_24 = val_all[:: max(1, len(val_all) // 24)][:24]
-    val_20 = val_24[:20]
 
     tr42_pairs = [_build_pair(i) for i in tr_42]
     val24_pairs = [_build_pair(i) for i in val_24]
@@ -379,26 +379,26 @@ def main() -> None:
     n_neg_rows = 0
     G_src = torch.zeros((512, 512), dtype=torch.float64, device=dev)
     R_src = torch.zeros((512, 16), dtype=torch.float64, device=dev)
-    X_last_pm: List[np.ndarray] = []
-    q_oth_kv1: List[np.ndarray] = []
-    kraw_pg_norms: List[float] = []
-    h_35_41: List[np.ndarray] = []
-    h36_tr10_base: List[np.ndarray] = []
+    X_last_pm: list[np.ndarray] = []
+    q_oth_kv1: list[np.ndarray] = []
+    kraw_pg_norms: list[float] = []
+    h_35_41: list[np.ndarray] = []
+    h36_tr10_base: list[np.ndarray] = []
 
-    cap_b: Dict[str, torch.Tensor] = {}
+    cap_b: dict[str, torch.Tensor] = {}
     hks_q = [sa23.q_proj.register_forward_hook(lambda m, i, o: cap_b.update({"x23": i[0].detach()}) and None)]
-    for lf in (23, 29, 35, 41):
-        hks_q.append(
-            model.model.layers[lf].self_attn.q_proj.register_forward_hook(
-                lambda m, i, o, l=lf: cap_b.update({f"q_{l}": o.detach()}) and None
-            )
+    hks_q.extend(
+        model.model.layers[lf].self_attn.q_proj.register_forward_hook(
+            lambda m, i, o, l=lf: cap_b.update({f"q_{l}": o.detach()}) and None
         )
-    for ls in range(35, 42):
-        hks_q.append(
-            model.model.layers[ls].pre_feedforward_layernorm.register_forward_hook(
-                lambda m, i, o, l=ls: cap_b.update({f"h_{l}": i[0].detach()}) and None
-            )
+        for lf in (23, 29, 35, 41)
+    )
+    hks_q.extend(
+        model.model.layers[ls].pre_feedforward_layernorm.register_forward_hook(
+            lambda m, i, o, l=ls: cap_b.update({f"h_{l}": i[0].detach()}) and None
         )
+        for ls in range(35, 42)
+    )
     hks_q.append(model.model.norm.register_forward_hook(lambda m, i, o: cap_b.update({"hfin": i[0].detach()}) and None))
 
     t_calib = time.perf_counter()
@@ -409,8 +409,7 @@ def main() -> None:
                 xp_last = cap_b["x23"][0, -1].float().cpu().numpy()
                 xm_last = cap_b["x23"][1, -1].float().cpu().numpy()
                 X_last_pm.extend([xp_last, xm_last, xp_last - xm_last])
-                for ls in range(35, 42):
-                    h_35_41.append(cap_b[f"h_{ls}"][:, -1, :].float().cpu().numpy())
+                h_35_41.extend(cap_b[f"h_{ls}"][:, -1, :].float().cpu().numpy() for ls in range(35, 42))
                 h_35_41.append(cap_b["hfin"][:, -1, :].float().cpu().numpy())
                 if idx_t < 10:
                     h36_tr10_base.append(cap_b["h_36"][0, -1].float().cpu().numpy())
@@ -424,8 +423,7 @@ def main() -> None:
                                 q_oth_kv1.append(wt_q * qn[:, :, hd, unrot_t].reshape(-1, len(unrot_idx)).cpu().numpy())
             else:
                 model.model(input_ids=pair[:1], use_cache=False)
-                for ls in range(35, 42):
-                    h_35_41.append(cap_b[f"h_{ls}"][:1, -1, :].float().cpu().numpy())
+                h_35_41.extend(cap_b[f"h_{ls}"][:1, -1, :].float().cpu().numpy() for ls in range(35, 42))
                 h_35_41.append(cap_b["hfin"][:1, -1, :].float().cpu().numpy())
 
             x23p = cap_b["x23"][0]
@@ -491,7 +489,7 @@ def main() -> None:
     U_cell_np = U_cell.cpu().numpy()
 
     # Fast short (~67-tok) prefix extraction for all 1,689 perturbation genes
-    cap_pfx: Dict[str, torch.Tensor] = {}
+    cap_pfx: dict[str, torch.Tensor] = {}
     h_st = sa23.q_proj.register_forward_hook(
         lambda m, i, o: (cap_pfx.update({"x23": i[0].detach().clone()}), (_ for _ in ()).throw(_Stop23()))
     )
@@ -505,10 +503,8 @@ def main() -> None:
         for L_tok, items in by_len.items():
             for s in range(0, len(items), 64):
                 sub = items[s : s + 64]
-                try:
+                with contextlib.suppress(_Stop23):
                     model.model(input_ids=torch.tensor([pref_ids + bt for _, bt in sub], dtype=torch.long, device=dev), use_cache=False)
-                except _Stop23:
-                    pass
                 xall = cap_pfx["x23"]
                 xb = xall[:, -1, :]
                 v1b = sa23.v_proj(xb)[:, 512:1024].float().cpu().numpy()
@@ -571,7 +567,7 @@ def main() -> None:
     W_m41_unit = W_M * (B_gene @ A_m41)  # [2560, 10240]
 
     # Backup pristine linear weight slices (zero disk writes to base model!)
-    orig_weights: Dict[str, torch.Tensor] = {
+    orig_weights: dict[str, torch.Tensor] = {
         "l23.k1": sa23.k_proj.weight.data[512:1024].detach().cpu().clone(),
         "l23.v1": sa23.v_proj.weight.data[512:1024].detach().cpu().clone(),
         "l35.q56": lyr35.self_attn.q_proj.weight.data[2560:3584].detach().cpu().clone(),
@@ -613,7 +609,7 @@ def main() -> None:
 
     def _compile_cgp_weights(
         u_dir_mat: np.ndarray, psi_eq_mat: np.ndarray, label: str
-    ) -> Tuple[float, float, Dict[str, Any]]:
+    ) -> tuple[float, float, dict[str, Any]]:
         print(f"\n=== 3. Compiling {label} Directly Into CellGemma-E4B Linear Weights ===", flush=True)
         _restore_pristine()
 
@@ -642,7 +638,7 @@ def main() -> None:
             ).to(torch.bfloat16)
 
         # Measure Stage 3 gain alpha_36 on tr_42[:10] (differential & raw check)
-        cap3: Dict[str, torch.Tensor] = {}
+        cap3: dict[str, torch.Tensor] = {}
         hk3 = model.model.layers[36].pre_feedforward_layernorm.register_forward_hook(
             lambda m, i, o: cap3.update({"h36": i[0][0, -1].detach().float()}) and None
         )
@@ -698,7 +694,7 @@ def main() -> None:
         dw41_ap0 = mlp41.down_proj.weight.data.detach().clone()
 
         # Gate 1 (ap=0, am=0) on val_24 (circuit telemetry on val_20)
-        cap_g1: Dict[str, torch.Tensor] = {}
+        cap_g1: dict[str, torch.Tensor] = {}
         hks_g1 = [
             sa23.q_proj.register_forward_hook(lambda m, i, o: cap_g1.update({"x23": i[0][0].detach()}) and None),
             lyr35.self_attn.q_proj.register_forward_hook(lambda m, i, o: cap_g1.update({"q35": o[0, -1].detach()}) and None),
@@ -709,7 +705,7 @@ def main() -> None:
                 lambda m, i, o: cap_g1.update({"h41": i[0][0, -1].detach()}) and None
             ),
         ]
-        dz_ap0_list: List[np.ndarray] = []
+        dz_ap0_list: list[np.ndarray] = []
         p5_pur, p6_pur = [], []
         c_u0_raw, c_u0_diff, c_psi5_raw, c_psi5_diff = [], [], [], []
         cc_raw, cc_diff, cc_true = [], [], []
@@ -941,7 +937,7 @@ def main() -> None:
     sc_core = [score_lfc_predictions(p_core[j], obs_te_full[j], te_tcols[j]) for j in range(len(te_indices))]
     sc_rom = [score_lfc_predictions(p_rom[j], obs_te_full[j], te_tcols[j]) for j in range(len(te_indices))]
 
-    def _agg_metrics(sc_list: List[Dict[str, float]]) -> Dict[str, float]:
+    def _agg_metrics(sc_list: list[dict[str, float]]) -> dict[str, float]:
         return {
             "pearson_delta": float(np.mean([r["pearson_delta"] for r in sc_list])),
             "deg50_pearson": float(np.mean([r["deg50_pearson"] for r in sc_list])),
@@ -986,7 +982,7 @@ def main() -> None:
         _compile_cgp_weights(u_dir_core_mat, psi_eq_core_mat, "CellGemma+-Core (winner)")
     winner_name = "CellGemma+-ROM+" if winner_is_rom else "CellGemma+-Core"
 
-    fluency_samples: List[Dict[str, str]] = []
+    fluency_samples: list[dict[str, str]] = []
     print(f"\n=== Greedy Autoregressive Decoding Fluency Check ({winner_name}, 5 K562 prompts) ===", flush=True)
     with torch.inference_mode():
         for k in range(5):
@@ -1001,8 +997,8 @@ def main() -> None:
     # === GATE 3: Lossless Low-Rank / Sparse Linear Patch (< 60 MB) & Fresh Reload Parity ===
     print(f"\n=== GATE 3: Exporting Compact Pure-Linear Patch ({winner_name}) -> {ADAPTER_DIR} ===", flush=True)
     ADAPTER_DIR.mkdir(parents=True, exist_ok=True)
-    tensors: Dict[str, torch.Tensor] = {}
-    factor_stats: Dict[str, Dict[str, Any]] = {}
+    tensors: dict[str, torch.Tensor] = {}
+    factor_stats: dict[str, dict[str, Any]] = {}
 
     def _factor_lowrank(name: str, delta_cpu: torch.Tensor, max_r: int) -> None:
         U, S, Vh = torch.linalg.svd(delta_cpu.float().to(dev), full_matrices=False)
@@ -1045,7 +1041,7 @@ def main() -> None:
     # Reload parity test: (1) restore pristine -> check base parity on 4 K562 prompts; (2) apply patch -> check 32 K562 prompts
     D_direct_32 = (D_rom if winner_is_rom else D_core)[:32]
     _restore_pristine()
-    pristine_corrs: List[float] = []
+    pristine_corrs: list[float] = []
     with torch.inference_mode():
         for j in range(4):
             pair, _, _ = _build_pair(te_indices[j])

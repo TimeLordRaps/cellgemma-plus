@@ -31,7 +31,7 @@ from cellgemma_plus.virtual_cell import (
     replay_block,
     verify_transition,
 )
-from build_embedding_cell import DECAY, SPECTRAL_CAP, STEPS, embedding_operator, load_panel, load_embeddings
+from build_embedding_cell import DECAY, STEPS, embedding_operator, load_panel, load_embeddings
 
 
 def compiled_responses(operator: np.ndarray, panel: list[str], genes: list[str]) -> dict[str, np.ndarray]:
@@ -103,11 +103,10 @@ def main() -> None:
     mdg_path = MODEL_DIR / "decoders" / "k562" / "mean_delta_global.json"
     mdg = json.loads(mdg_path.read_text(encoding="utf-8"))
     mdg_vec = np.array([float(mdg.get(g, 0.0)) for g in shared])
-    mdg_pred = {g: mdg_vec for g in measured_shared}
+    mdg_pred = dict.fromkeys(measured_shared, mdg_vec)
     print("mean_delta_global:", score(mdg_pred, kd, shared_idx, pie_idx))
 
     # Embedding cell with default hyperparameters, then a held-out sweep.
-    measured_set = set(measured_shared)
     rng = np.random.default_rng(1)
     order = rng.permutation(len(measured_shared))
     fit_genes = [measured_shared[i] for i in order[: len(order) // 2]]

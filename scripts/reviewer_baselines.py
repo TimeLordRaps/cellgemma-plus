@@ -158,11 +158,12 @@ def main() -> None:
     other_lines = [lines[l] for l in ("hepg2", "jurkat", "rpe1") if l in lines]
     # Build delta matrix over shared genes for perturbations measured in any other line
     pert_genes = sorted({g for kd_l in other_lines for g in kd_l if g in shared})
-    D = []
-    for kd_l in other_lines:
-        for g in pert_genes:
-            if g in kd_l:
-                D.append(kd_l[g][pi].astype(np.float64))
+    D = [
+        kd_l[g][pi].astype(np.float64)
+        for kd_l in other_lines
+        for g in pert_genes
+        if g in kd_l
+    ]
     D = np.stack(D)  # [n_pert, n_shared]
     # gene-gene correlation across perturbations (rows = perturbations)
     Dc = D - D.mean(axis=0, keepdims=True)

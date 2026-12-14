@@ -6,7 +6,6 @@ import json
 import pathlib
 import sys
 import time
-from typing import Dict, List
 
 import numpy as np
 import torch
@@ -14,13 +13,13 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 from transformers.models.gemma4.modeling_gemma4 import apply_rotary_pos_emb
 
 import os
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 MD = os.environ.get("CELLGEMMA_MODEL_ID", "google/cellgemma-e4b")
 PIE = pathlib.Path(os.environ.get("CELLGEMMA_PIE_DIR", r"E:\models\benchmarks\pie_replogle") + "/preprocessed")
 CACHE_NPZ = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cellgemma_k562fold_cache.npz")
 CALIB_NPZ = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cgp_hw_calib.npz")
 OUT_BANK = pathlib.Path(os.environ.get("CELLGEMMA_EVAL_DIR", str(REPO_ROOT / "artifacts")) + "/cgp_bank_n900.npz")
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 from cellgemma_plus.assets import (
     build_prompt,
@@ -60,9 +59,9 @@ def main() -> None:
     # Strictly zero K562: all 290 val + 610 stratified train rows across HepG2/Jurkat/RPE1
     val_idx = [i for i, s in enumerate(splits) if s == "val"]
     rng = np.random.default_rng(42)
-    tr_sel: List[int] = []
+    tr_sel: list[int] = []
     for c, take in (("hepg2", 204), ("jurkat", 203), ("rpe1", 203)):
-        pool = [i for i, (s, ct) in enumerate(zip(splits, ctxs)) if s == "train" and ct == c]
+        pool = [i for i, (s, ct) in enumerate(zip(splits, ctxs, strict=True)) if s == "train" and ct == c]
         rng.shuffle(pool)
         tr_sel.extend(pool[:take])
     bank_idx = np.array(val_idx + tr_sel, dtype=np.int32)
@@ -70,7 +69,7 @@ def main() -> None:
     for idx_i in bank_idx:
         assert ctxs[int(idx_i)] != "k562", f"Leaked K562 row {idx_i}"
     N = len(bank_idx)
-    print(f"Bank rows N={N} (val={len(val_idx)}, train={len(tr_sel)}; lineages={sorted(set(ctxs[i] for i in bank_idx))})", flush=True)
+    print(f"Bank rows N={N} (val={len(val_idx)}, train={len(tr_sel)}; lineages={sorted({ctxs[i] for i in bank_idx})})", flush=True)
 
     meta = json.loads((PIE / "meta.json").read_text(encoding="utf-8"))
     pie_genes = [g.upper() for g in meta["genes"]]
@@ -119,7 +118,7 @@ def main() -> None:
     q_src_eff = _build_q_eff(q_src_unrot, 35)    # [384]
 
     # Hooks (read-only, always return None)
-    cap: Dict[str, torch.Tensor] = {}
+    cap: dict[str, torch.Tensor] = {}
     hooks = [
         model.model.layers[23].self_attn.q_proj.register_forward_hook(
             lambda m, inp, out: cap.update({"x23": inp[0][0].detach()}) and None

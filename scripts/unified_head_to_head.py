@@ -47,7 +47,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import numpy as np
 
@@ -61,25 +61,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cellgemma_plus.assets import (
     build_pseudobulk_control,
-    build_prompt,
-    load_kg_sentences,
-    reconstruct_expression,
     reconstruct_wiener_ensemble,
 )
 from cellgemma_plus.calibrate import (
-    build_knockdown_prior_matrix,
     paired_bootstrap_ci,
     score_lfc_predictions,
 )
 from cellgemma_plus.fsm import CellGemmaPlusEngine
-from cellgemma_plus.types import GeneticPerturbation, RunConfig, PredictionBundle
-from cellgemma_plus.cli import naive_baseline_reconstruct
+from cellgemma_plus.types import GeneticPerturbation, RunConfig
 
 from build_embedding_cell import (
-    DECAY,
-    GAIN,
-    SPARSITY_K,
-    STEPS,
     embedding_operator,
     load_embeddings,
     load_panel,
@@ -111,16 +102,16 @@ def load_measured() -> tuple[dict[str, np.ndarray], dict[str, int]]:
 
 def run_stock_cellgemma(
     engine: CellGemmaPlusEngine,
-    genes: List[str],
-    shared: List[str],
-    cg_g2i: Dict[str, int],
-    cache: Dict[str, Any],
+    genes: list[str],
+    shared: list[str],
+    cg_g2i: dict[str, int],
+    cache: dict[str, Any],
     max_new_tokens: int = 512,
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """Run stock CellGemma on each knockdown; return predictions on shared genes."""
     pb_ctrl = build_pseudobulk_control("k562", model_dir=MODEL_DIR)
 
-    results: Dict[str, np.ndarray] = {}
+    results: dict[str, np.ndarray] = {}
     for i, gene in enumerate(genes, 1):
         key = f"stock::{gene}"
         if key in cache:
@@ -156,14 +147,14 @@ def run_stock_cellgemma(
 
 def run_cellgemma_plus(
     engine: CellGemmaPlusEngine,
-    genes: List[str],
-    shared: List[str],
-    cg_g2i: Dict[str, int],
-    cache: Dict[str, Any],
+    genes: list[str],
+    shared: list[str],
+    cg_g2i: dict[str, int],
+    cache: dict[str, Any],
     out_path: Path,
     max_new_tokens: int = 512,
     k_ensemble: int = 4,
-) -> Dict[str, np.ndarray]:
+) -> dict[str, np.ndarray]:
     """Run CellGemma+ Pillar I inference wrapper on each knockdown.
 
     Mirrors engine.predict_wiener: K=4 FSM-constrained samples with pseudobulk
@@ -174,7 +165,7 @@ def run_cellgemma_plus(
     """
     pb_ctrl = build_pseudobulk_control("k562", model_dir=MODEL_DIR)
 
-    results: Dict[str, np.ndarray] = {}
+    results: dict[str, np.ndarray] = {}
     for i, gene in enumerate(genes, 1):
         key = f"cgplus::{gene}"
         if key in cache:
@@ -223,7 +214,7 @@ def run_cellgemma_plus(
 # Arm 3: CellSim (compiled embedding cell)
 # ---------------------------------------------------------------------------
 
-def run_cellsim(genes: List[str], panel_size: int = 400) -> tuple[Dict[str, np.ndarray], List[str]]:
+def run_cellsim(genes: list[str], panel_size: int = 400) -> tuple[dict[str, np.ndarray], list[str]]:
     """Run CellSim compiled embedding cell on each knockdown."""
     panel, _ = load_panel(panel_size)
     embed, panel = load_embeddings(panel)
@@ -238,18 +229,18 @@ def run_cellsim(genes: List[str], panel_size: int = 400) -> tuple[Dict[str, np.n
 # ---------------------------------------------------------------------------
 
 def score_all_arms(
-    stock_preds: Dict[str, np.ndarray],
-    cgplus_preds: Dict[str, np.ndarray],
-    cellsim_preds: Dict[str, np.ndarray],
+    stock_preds: dict[str, np.ndarray],
+    cgplus_preds: dict[str, np.ndarray],
+    cellsim_preds: dict[str, np.ndarray],
     mdg_vec: np.ndarray,
     kd: dict[str, np.ndarray],
-    genes: List[str],
-    shared: List[str],
-    panel: List[str],
-    pie_pos: Dict[str, int],
-    cg_g2i: Dict[str, int],
-    target_gene_idx_in_shared: Dict[str, int],
-) -> Dict[str, Any]:
+    genes: list[str],
+    shared: list[str],
+    panel: list[str],
+    pie_pos: dict[str, int],
+    cg_g2i: dict[str, int],
+    target_gene_idx_in_shared: dict[str, int],
+) -> dict[str, Any]:
     """Score all arms on the same gene coordinates and the same knockdowns.
 
     Each arm's prediction vector is aligned to `shared` genes. We index into
@@ -259,22 +250,20 @@ def score_all_arms(
     pie_idx_arr = np.array([pie_pos[g] for g in shared])
 
     # Build the target gene's index within the shared gene array
-    target_in_shared: Dict[str, int] = {}
-    for i, g in enumerate(shared):
-        target_in_shared[g] = i
+    target_in_shared: dict[str, int] = {g: i for i, g in enumerate(shared)}
 
-    arms: Dict[str, Dict[str, np.ndarray]] = {
+    arms: dict[str, dict[str, np.ndarray]] = {
         "stock_cellgemma": stock_preds,
         "cellgemma_plus_pillar_i": cgplus_preds,
         "cellsim_compiled_embedding": cellsim_preds,
     }
 
-    summaries: Dict[str, Any] = {}
-    per_pearson: Dict[str, List[float]] = {}
+    summaries: dict[str, Any] = {}
+    per_pearson: dict[str, list[float]] = {}
 
     for arm_name, preds in arms.items():
-        rows: List[Dict[str, Any]] = []
-        pearsons: List[float] = []
+        rows: list[dict[str, Any]] = []
+        pearsons: list[float] = []
 
         for gene in genes:
             if gene not in kd or gene not in preds:
@@ -311,8 +300,8 @@ def score_all_arms(
         per_pearson[arm_name] = pearsons
 
     # Mean_delta_global baseline (same vector for every knockdown)
-    mdg_rows: List[Dict[str, Any]] = []
-    mdg_pearsons: List[float] = []
+    mdg_rows: list[dict[str, Any]] = []
+    mdg_pearsons: list[float] = []
     for gene in genes:
         if gene not in kd:
             continue
@@ -388,7 +377,7 @@ def main() -> None:
     print(f"Scoring {len(genes)} knockdowns")
 
     # Load cache
-    cache: Dict[str, Any] = {}
+    cache: dict[str, Any] = {}
     if OUT.exists():
         cache = json.loads(OUT.read_text(encoding="utf-8"))
         print(f"Loaded cache from {OUT}")
@@ -397,9 +386,9 @@ def main() -> None:
     # If --gpu is not set and CUDA is unavailable, fall back to cached results
     import torch
     gpu_available = torch.cuda.is_available() or args.gpu
-    engine: Optional[CellGemmaPlusEngine] = None
+    engine: CellGemmaPlusEngine | None = None
     pb_ctrl = None
-    cg_g2i: Dict[str, int] = {}
+    cg_g2i: dict[str, int] = {}
 
     if gpu_available:
         engine = CellGemmaPlusEngine(model_dir=MODEL_DIR)
@@ -415,7 +404,7 @@ def main() -> None:
         if fair_cache_path.exists():
             fair_cache = json.loads(fair_cache_path.read_text(encoding="utf-8"))
             # Extract genes from any cached stock prediction
-            for key, val in fair_cache.items():
+            for key in fair_cache:
                 if key.startswith("cg::"):
                     # The cached vector length tells us the decoder gene count,
                     # but we need the gene names. Load from assets instead.
@@ -423,7 +412,6 @@ def main() -> None:
 
     # For cache-only mode, load the decoder gene list from the model directory
     if not cg_g2i:
-        from cellgemma_plus.assets import load_decoder_assets
         decoder_path = MODEL_DIR / "decoders" / "k562"
         if decoder_path.exists():
             # The mean_delta_global file has all genes the decoder knows
@@ -446,7 +434,7 @@ def main() -> None:
     print("\n=== Arm 3: CellSim (compiled embedding cell) ===")
     cellsim_preds_full, cellsim_panel = run_cellsim(genes, args.panel_size)
     # Re-index CellSim predictions to shared gene coordinates
-    cellsim_preds: Dict[str, np.ndarray] = {}
+    cellsim_preds: dict[str, np.ndarray] = {}
     for gene, vec in cellsim_preds_full.items():
         cellsim_preds[gene] = np.array([vec[cellsim_panel.index(g)] for g in shared],
                                        dtype=np.float64)
@@ -462,8 +450,8 @@ def main() -> None:
     if fair_cache_path.exists():
         fair_cache = json.loads(fair_cache_path.read_text(encoding="utf-8"))
 
-    stock_preds: Dict[str, np.ndarray] = {}
-    missing_stock: List[str] = []
+    stock_preds: dict[str, np.ndarray] = {}
+    missing_stock: list[str] = []
     for gene in genes:
         # Try our own cache first
         key = f"stock::{gene}"

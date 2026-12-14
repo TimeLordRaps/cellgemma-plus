@@ -94,7 +94,6 @@ def main() -> None:
     # --- 2. Co-expression operator from control means across lines ---
     meta = json.loads((PIE_DIR / "meta.json").read_text(encoding="utf-8"))
     ctrl_means = np.load(PIE_DIR / "ctrl_means.npy")  # [n_ctx, n_genes_pie]
-    pie_genes = [g.upper() for g in meta["genes"]]
     # Observations: per-line control mean (4) + per-line mean delta over all
     # measured knockdowns in that line (4) = 8 profiles over shared genes.
     pi = np.array([pie_pos[g] for g in shared])
