@@ -9,3 +9,17 @@ build/
 reports/
 data/
 models/
+FIELD_BRIEFING.md
+/x
+# LaTeX build byproducts
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+*.bbl
+*.blg
+*.run.xml
+*.xdv

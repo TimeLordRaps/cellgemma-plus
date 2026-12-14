@@ -27,7 +27,8 @@ import secrets
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Literal
+from collections.abc import Iterator
 
 import gradio as gr
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -240,7 +241,7 @@ def mount_studio_routes(app: FastAPI) -> None:
 
     @app.get("/api/bootstrap")
     async def bootstrap() -> JSONResponse:
-        sample_genes = sorted(list(engine.kg.keys()))
+        sample_genes = sorted(engine.kg.keys())
         featured_genes = [
             "MYC", "DNMT1", "TP53", "KRAS", "EGFR", "GATA1",
             "BRCA1", "EZH2", "HDAC1", "STAT3", "BCL2", "CDK4",

@@ -1,0 +1,68 @@
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx}
+\usepackage[hidelinks]{hyperref}
+\usepackage{microtype}
+\title{CellGemma+: Machine Learning Evaluation\\\large Typesetting and general ML framing draft}
+\author{Tyler Roost}
+\date{\today}
+\begin{document}
+\maketitle
+\begin{abstract}
+This formatting draft presents the general machine-learning evaluation framework
+for a study of inference-time behavior in a pretrained model.
+The central question is how to compare a fixed model and its inference-time
+variants fairly against a simple baseline. The original manuscript remains
+the authoritative source for study-specific claims and evidence.
+\end{abstract}
+
+\section{Introduction}
+A pretrained model should be evaluated against meaningful non-neural baselines,
+not solely against other large models. Inference quality, runtime, and
+reproducibility should be reported separately. When experiments use multiple
+cohorts, each cohort's sample size and role should be stated explicitly.
+
+\section{Evaluation framework}
+For observed values $y_i$ and predictions $\hat y_i$, report at least one
+absolute-error measure and one association measure. The root mean squared
+error and Pearson correlation coefficient are defined as
+\begin{align}
+\mathrm{RMSE} &=
+\sqrt{\frac{1}{n}\sum_{i=1}^{n}(\hat y_i-y_i)^2},\\
+r &= \frac{\sum_{i=1}^{n}(y_i-\bar y)(\hat y_i-\overline{\hat y})}
+{\sqrt{\sum_{i=1}^{n}(y_i-\bar y)^2}
+ \sqrt{\sum_{i=1}^{n}(\hat y_i-\overline{\hat y})^2}}.
+\end{align}
+Correlation is undefined when either vector has zero variance; this should
+be disclosed rather than silently imputed.
+
+\section{Presentation of results}
+Table~\ref{tab:report} illustrates a suitable reporting structure. Entries
+are intentionally blank; no experimental values have been invented.
+
+\begin{table}[ht]
+\centering
+\caption{General model evaluation reporting structure.}
+\label{tab:report}
+\begin{tabular}{lrrrr}
+\toprule
+Comparison & $n$ & Pearson $r$ & RMSE & Runtime \\
+\midrule
+Baseline & --- & --- & --- & --- \\
+Pretrained model & --- & --- & --- & --- \\
+Model variant & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Limitations and reproducibility}
+Separate exploratory and confirmatory experiments. Report uncertainty
+intervals, paired comparisons where appropriate, sample sizes, and
+computational environment. Distinguish an improvement on a benchmark from
+a validated claim about performance outside that benchmark.
+
+\section*{Draft status}
+This is a formatting and general ML evaluation draft, not a conversion
+of the complete source manuscript. No study-specific experimental
+methodology or results are reproduced here.
+\end{document}

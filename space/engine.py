@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -10,7 +11,8 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
+from collections.abc import Iterator
 
 import numpy as np
 import safetensors.torch
@@ -1097,10 +1099,8 @@ class CellGemmaEngine:
                 except Exception as exc:  # pragma: no cover
                     gen_error.append(exc)
                 finally:
-                    try:
+                    with contextlib.suppress(Exception):
                         streamer.end()
-                    except Exception:
-                        pass
 
             def _pump_streamer() -> None:
                 try:
