@@ -23,3 +23,4 @@ FIELD_BRIEFING.md
 *.blg
 *.run.xml
 *.xdv
+.github/copilot-memories.jsonl

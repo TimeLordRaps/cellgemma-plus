@@ -418,3 +418,23 @@ def test_cli_required_paths_must_be_nonblank_str_or_path(tmp_path):
     with pytest.raises(SystemExit) as exc_info:
         _main(["--pie-dir", str(tmp_path), "--split-file", str(tmp_path / "s.json"), "--model-dir", "  "])
     assert exc_info.value.code == 2
+
+
+def test_resolve_model_dir_treats_posix_paths_as_local_not_hf_repo(monkeypatch):
+    import builtins
+    from cellgemma_plus.assets import _looks_like_hf_repo_id, resolve_model_dir
+
+    assert _looks_like_hf_repo_id("google/cellgemma-e4b") is True
+    assert _looks_like_hf_repo_id("/nonexistent/local/path") is False
+    assert _looks_like_hf_repo_id("./local/path") is False
+
+    real_import = builtins.__import__
+
+    def _no_hf(name, *args, **kwargs):
+        if name == "huggingface_hub":
+            raise ImportError("simulated missing huggingface_hub")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_hf)
+    with pytest.raises(FileNotFoundError, match="CellGemma model directory not found"):
+        resolve_model_dir("/nonexistent/local/path")

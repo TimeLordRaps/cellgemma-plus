@@ -53,6 +53,14 @@ def _require_path_like(value: Any, name: str) -> Path:
     return Path(value)
 
 
+def _looks_like_hf_repo_id(src: str) -> bool:
+    """Return True only when ``src`` has the ``namespace/repo`` shape of a Hub ID."""
+    if src.startswith(("/", ".", "~")) or "\\" in src or ":" in src:
+        return False
+    parts = src.split("/")
+    return len(parts) == 2 and all(part and part not in (".", "..") for part in parts)
+
+
 def resolve_model_dir(model_source: str | Path | None = None) -> Path:
     """Resolve a local CellGemma checkpoint directory, downloading from HF Hub if needed."""
     if model_source is not None:
@@ -63,7 +71,7 @@ def resolve_model_dir(model_source: str | Path | None = None) -> Path:
     local = Path(src)
     if local.exists():
         return local
-    if "/" in src:
+    if _looks_like_hf_repo_id(src):
         try:
             from huggingface_hub import snapshot_download
         except ImportError as exc:

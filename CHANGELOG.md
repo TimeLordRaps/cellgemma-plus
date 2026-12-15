@@ -11,9 +11,10 @@ versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `max_new_tokens=8192` (the 512 in `config.json` is the sliding-window
   attention size). The completed full-138 stock@8192 run scores +0.448
   full-profile / +0.487 DEG50-excl (vs +0.352/+0.361 at our 512 cap);
-  the earlier paired n=10 subset (+0.351) was unrepresentative. README
-  table and script docstrings corrected; Pillar I was also run at 512,
-  so an 8192 Pillar I + hybrid run is future work.
+  the earlier paired n=10 subset (+0.351) was unrepresentative. Pillar I
+  at 8192 (`scripts/score_pillar8192_full.py`) has also completed: +0.600
+  pooled (DEG50-excl +0.549, sign 0.833, RMSE 0.181), with the CellSim
+  residual hybrid reaching +0.620 on the eval half (paired CI [+0.017, +0.024]).
 
 ### Added
 - **Hybrid measured** (`hybrid_offline.py`, `hybrid_pillar.py`,

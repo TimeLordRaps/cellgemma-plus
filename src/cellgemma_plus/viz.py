@@ -880,12 +880,6 @@ def plot_summary_matplotlib(
     title: str = "CellGemma+ Empirical Comparison",
 ) -> Path:
     """Optional 300-DPI Matplotlib publication figure exporter (requires matplotlib)."""
-    try:
-        from matplotlib.backends.backend_agg import FigureCanvasAgg
-        from matplotlib.figure import Figure
-    except ImportError as exc:
-        raise RuntimeError("matplotlib is required for PNG/PDF raster export; install matplotlib") from exc
-
     metric_key = _require_nonempty_string(metric_key, "metric_key")
     title = _require_nonempty_string(title, "title")
     _require_metric_on_all_rows(rows, metric_key)
@@ -898,6 +892,16 @@ def plot_summary_matplotlib(
             raise ValueError(f"comparison row {i} label must be non-empty")
         labels.append(lab)
     vals = [_finite(r.get(metric_key, 0.0)) for r in rows]
+    out = _require_output_path(
+        out_path,
+        suffixes=(".png", ".pdf", ".eps", ".svg", ".ps", ".jpg", ".jpeg", ".tif", ".tiff"),
+    )
+    try:
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+    except ImportError as exc:
+        raise RuntimeError("matplotlib is required for PNG/PDF raster export; install matplotlib") from exc
+
     fig = Figure(figsize=(8.2, max(2.8, 0.45 * len(rows) + 1.2)), dpi=300)
     FigureCanvasAgg(fig)
     ax = fig.add_subplot(111)
@@ -912,10 +916,6 @@ def plot_summary_matplotlib(
     for idx, v in enumerate(vals):
         ax.text(v + 0.004, idx, f"{v:+.4f}", va="center", fontsize=8.5, family="monospace")
     fig.tight_layout()
-    out = _require_output_path(
-        out_path,
-        suffixes=(".png", ".pdf", ".eps", ".svg", ".ps", ".jpg", ".jpeg", ".tif", ".tiff"),
-    )
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=300, bbox_inches="tight")
     return out
