@@ -79,7 +79,7 @@ def main() -> None:
         try:
             preds = engine.predict_batch(
                 pb_ctrl, pert,
-                config=RunConfig(do_sample=True, temperature=0.7, max_new_tokens=8192,
+                config=RunConfig(do_sample=True, temperature=0.7, max_new_tokens=4096,
                                  seed=3500 + 1, constrained=True,
                                  prevent_duplicate_genes=True, num_return_sequences=2),
                 effective_len_floor=550,

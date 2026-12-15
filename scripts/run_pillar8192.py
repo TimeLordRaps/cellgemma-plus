@@ -28,6 +28,10 @@ MODEL_DIR = Path(os.environ.get("CELLGEMMA_MODEL_DIR", r"E:\models\cellgemma-e4b
 PIE_DIR = Path(os.environ.get("PIE_REPLOGLE_DIR", r"E:\models\benchmarks\pie_replogle\preprocessed"))
 OUT = Path(os.environ.get("PILLAR8192_OUT",
                           r"E:\models\benchmarks\pie_replogle\unified_head_to_head_8192.json"))
+# Raw generated texts per gene (for the CellSim prefix-verifier test).
+# The vector cache alone cannot support prefix scoring -- capture both
+# in the same pass so a rerun never needs a second generation.
+RAW_OUT = Path(os.environ.get("PILLAR8192_RAW_OUT", str(OUT) + ".raw_texts.json"))
 MIN_FREE_GIB = float(os.environ.get("PILLAR8192_MIN_FREE_GIB", "20"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -79,6 +83,10 @@ def main() -> None:
     if OUT.exists():
         cache = json.loads(OUT.read_text(encoding="utf-8"))
         print(f"loaded cache: {len(cache)} entries from {OUT}", flush=True)
+    raw_cache: dict = {}
+    if RAW_OUT.exists():
+        raw_cache = json.loads(RAW_OUT.read_text(encoding="utf-8"))
+        print(f"loaded raw-text cache: {len(raw_cache)} entries from {RAW_OUT}", flush=True)
 
     genes = select_genes()
     # Pre-flight: every gene must resolve in kg_sentences.json, else
@@ -89,7 +97,11 @@ def main() -> None:
         raise KeyError(f"genes missing from kg_sentences.json: {missing}")
     from build_embedding_cell import load_panel
     panel, _ = load_panel(400)
-    todo = [g for g in genes if f"cgplus8192::{g}" not in cache]
+    # A gene needs (re)generation if either its vector or its raw texts
+    # are missing -- the original run saved vectors only, so a rerun
+    # backfills raw texts for all 138 in one pass.
+    todo = [g for g in genes
+            if f"cgplus8192::{g}" not in cache or g not in raw_cache]
     print(f"genes: {len(genes)}, remaining: {len(todo)}", flush=True)
     if not todo:
         print("all done")
@@ -122,17 +134,32 @@ def main() -> None:
             effective_len_floor=550,
         )
         t_idx = cg_g2i.get(gene)
-        w_out = reconstruct_wiener_ensemble(
-            preds,
-            residual_weight=0.5,
-            knockdown_target_gene=gene if t_idx is not None else None,
-            knockdown_remaining_fraction=0.20,
-        )
+        if t_idx is not None:
+            w_out = reconstruct_wiener_ensemble(
+                preds,
+                residual_weight=0.5,
+                knockdown_target_gene=gene,
+                knockdown_remaining_fraction=0.20,
+            )
+        else:
+            w_out = reconstruct_wiener_ensemble(preds, residual_weight=0.5)
         pred_lfc = w_out.prediction.reconstruction.predicted_lfc
         vec = [float(pred_lfc[cg_g2i[g]]) for g in shared if g in cg_g2i]
         cache[f"cgplus8192::{gene}"] = vec
+        # Capture raw texts alongside the vector (prefix-verifier test).
+        raws = []
+        for p in preds:
+            txt = ""
+            for attr in ("raw_text", "text", "output_text", "generated_text"):
+                v = getattr(p, attr, None)
+                if isinstance(v, str) and v:
+                    txt = v
+                    break
+            raws.append(txt)
+        raw_cache[gene] = raws
         OUT.parent.mkdir(parents=True, exist_ok=True)
         OUT.write_text(json.dumps(cache), encoding="utf-8")
+        RAW_OUT.write_text(json.dumps(raw_cache), encoding="utf-8")
         print(f"[cgplus8192 {i}/{len(todo)}] {gene}: {time.perf_counter() - t0:.1f}s "
               f"(cache {len(cache)})", flush=True)
     print("DONE")
