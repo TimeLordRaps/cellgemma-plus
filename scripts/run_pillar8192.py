@@ -116,53 +116,67 @@ def main() -> None:
     shared = [g for g in panel if g in pie_pos and g in cg_g2i]
     print(f"shared coords: {len(shared)}", flush=True)
 
+    failures: list[str] = []
     for i, gene in enumerate(todo, 1):
         t0 = time.perf_counter()
         pert = GeneticPerturbation(gene, mode="knockdown")
-        preds = engine.predict_batch(
-            pb_ctrl,
-            pert,
-            config=RunConfig(
-                do_sample=True,
-                temperature=0.7,
-                max_new_tokens=8192,
-                seed=3500 + genes.index(gene) + 1,
-                constrained=True,
-                prevent_duplicate_genes=True,
-                num_return_sequences=4,
-            ),
-            effective_len_floor=550,
-        )
-        t_idx = cg_g2i.get(gene)
-        if t_idx is not None:
-            w_out = reconstruct_wiener_ensemble(
-                preds,
-                residual_weight=0.5,
-                knockdown_target_gene=gene,
-                knockdown_remaining_fraction=0.20,
+        try:
+            preds = engine.predict_batch(
+                pb_ctrl,
+                pert,
+                config=RunConfig(
+                    do_sample=True,
+                    temperature=0.7,
+                    max_new_tokens=8192,
+                    seed=3500 + genes.index(gene) + 1,
+                    constrained=True,
+                    prevent_duplicate_genes=True,
+                    num_return_sequences=4,
+                ),
+                effective_len_floor=550,
             )
-        else:
-            w_out = reconstruct_wiener_ensemble(preds, residual_weight=0.5)
-        pred_lfc = w_out.prediction.reconstruction.predicted_lfc
-        vec = [float(pred_lfc[cg_g2i[g]]) for g in shared if g in cg_g2i]
+            # Capture raw texts FIRST and fail loud if empty: a gene must
+            # never be marked done without its texts (that is exactly the
+            # bug that forced this rerun).
+            raws = []
+            for p in preds:
+                txt = ""
+                for attr in ("raw_text", "text", "output_text", "generated_text"):
+                    v = getattr(p, attr, None)
+                    if isinstance(v, str) and v:
+                        txt = v
+                        break
+                raws.append(txt)
+            if not raws or all(not r.strip() for r in raws):
+                raise RuntimeError(f"empty raw_text for {gene}: {raws!r}")
+            t_idx = cg_g2i.get(gene)
+            if t_idx is not None:
+                w_out = reconstruct_wiener_ensemble(
+                    preds,
+                    residual_weight=0.5,
+                    knockdown_target_gene=gene,
+                    knockdown_remaining_fraction=0.20,
+                )
+            else:
+                w_out = reconstruct_wiener_ensemble(preds, residual_weight=0.5)
+            pred_lfc = w_out.prediction.reconstruction.predicted_lfc
+            vec = [float(pred_lfc[cg_g2i[g]]) for g in shared if g in cg_g2i]
+        except Exception as exc:
+            failures.append(gene)
+            print(f"[cgplus8192 {i}/{len(todo)}] {gene}: FAILED "
+                  f"{type(exc).__name__}: {exc} (continuing; rerun retries it)", flush=True)
+            continue
         cache[f"cgplus8192::{gene}"] = vec
-        # Capture raw texts alongside the vector (prefix-verifier test).
-        raws = []
-        for p in preds:
-            txt = ""
-            for attr in ("raw_text", "text", "output_text", "generated_text"):
-                v = getattr(p, attr, None)
-                if isinstance(v, str) and v:
-                    txt = v
-                    break
-            raws.append(txt)
         raw_cache[gene] = raws
         OUT.parent.mkdir(parents=True, exist_ok=True)
         OUT.write_text(json.dumps(cache), encoding="utf-8")
         RAW_OUT.write_text(json.dumps(raw_cache), encoding="utf-8")
         print(f"[cgplus8192 {i}/{len(todo)}] {gene}: {time.perf_counter() - t0:.1f}s "
-              f"(cache {len(cache)})", flush=True)
-    print("DONE")
+              f"(cache {len(cache)}, raw {len(raw_cache)})", flush=True)
+    if failures:
+        print(f"DONE WITH FAILURES ({len(failures)}): {failures} -- rerun to retry", flush=True)
+    else:
+        print("DONE")
 
 
 if __name__ == "__main__":
