@@ -75,8 +75,11 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     np.save(OUT_DIR / "cellsim_operator.npy", operator.astype(np.float64))
     import torch
+    from safetensors.torch import save_file
 
-    torch.save(block.state_dict(), OUT_DIR / "cellsim_block.pt")
+    sd = block.state_dict()
+    torch.save(sd, OUT_DIR / "cellsim_block.pt")
+    save_file({k: v.contiguous() for k, v in sd.items()}, str(OUT_DIR / "cellsim_block.safetensors"))
     (OUT_DIR / "panel.json").write_text(
         json.dumps({"genes": panel, "panel_size_requested": PANEL_SIZE}, indent=2),
         encoding="utf-8",
@@ -97,12 +100,14 @@ def main() -> None:
             "external_knockdowns": 138,
             "heldout_eval_mean_corr": 0.599,
             "heldout_eval_knockdowns": 69,
-            "fair_head_to_head": {
-                "cellsim": 0.5736,
-                "stock_cellgemma": 0.3306,
-                "mean_delta_global": 0.2319,
-                "knockdowns": 40,
-                "genes": 354,
+            "unified_head_to_head_n138_genes354": {
+                "cellsim_sparse": 0.5777,
+                "stock_cellgemma_512": 0.3525,
+                "stock_cellgemma_8192": 0.4479,
+                "pillar1_512": 0.6237,
+                "pillar1_8192": 0.5999,
+                "hybrid_8192_eval": 0.6198,
+                "mean_delta_global": 0.2538,
             },
         },
     }
