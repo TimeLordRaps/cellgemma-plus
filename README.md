@@ -154,6 +154,22 @@ model = AutoModelForCausalLM.from_pretrained(
 apply_adapter_patch(model, "TimeLordRaps/cellgemma-plus")
 ```
 
+### CellSim v2 (`GeneralCellSim`): Arbitrary Panels, Directed Jacobians & Cross-Line OOD (`src/cellgemma_plus/general_cellsim.py`)
+
+While CellSim v1 (`cellsim_block.safetensors`) compiled a symmetric, 150-gene K562 operator, **CellSim v2 (`GeneralCellSim`)** generalizes the trace-gated compiler (`CompiledCell`) to arbitrary gene panels, asymmetric directed perturbation Jacobians, combo knockdowns, overexpression, custom vector shocks, and `hybrid_predict`:
+
+- **Arbitrary gene panels from embeddings (`GeneralCellSim.from_embeddings`):** Validated zero-shot on non-150 panels drawn directly from frozen `google/cellgemma-e4b` embeddings (`HepG2-400`: `trace_err = 2.13e-07`, `full r = +0.4823`, `deg50excl = +0.0597`; `K562-1000`: `trace_err = 3.48e-07`, `full r = +0.3957`, `deg50excl = +0.0656`).
+- **Directed asymmetric vs symmetric Jacobian (`GeneralCellSim.from_jacobian`, `||J - J^T|| / ||J|| = 1.3274`):** Extracted solely from K562 single-gene knockdowns (`scripts/validate_cellsim_v2_ood.py`, `169`-gene common panel) and transferred zero-shot across unseen lineages:
+
+| Arm (Operator from K562 unless noted) | K562 `deg50excl` | HepG2 OOD `deg50excl` | Jurkat OOD `deg50excl` | RPE1 OOD `deg50excl` |
+|---|---:|---:|---:|---:|
+| `v1_sparse_k8` (symmetric, unsigned) | +0.0325 | -0.0066 | +0.0054 | -0.0417 |
+| `v1_dense_massaction` (symmetric, `signed_pc1`) | +0.1230 | +0.0747 | +0.0278 | +0.0277 |
+| **`v2_jacobian_asym`** (directed K562 Jacobian) | **+0.3846** (`full +0.6190`) | **+0.2287** (`+0.4692`) | **+0.2089** (`+0.5709`) | **+0.2251** (`+0.4470`) |
+| **`v2_jacobian_sym`** (symmetrized K562 Jacobian) | +0.2502 (`+0.5700`) | **+0.2666** (`+0.4361`) | +0.1751 (`+0.5233`) | **+0.2559** (`+0.4234`) |
+
+- **Measured generality boundary (strict column-LOO & Jacobian data provenance):** Holding out a gene's entire column in an asymmetric response Jacobian (`v2_jacobian_asym`) yields **`0.0` downstream `deg50_excl_target`** because no indirect pathway can reconstruct an unmeasured outgoing column in one step; symmetrizing (`v2_jacobian_sym`) recovers **`+0.2218` `deg50_excl_target`** (`+0.5732` `full_pearson`) via row symmetry. Thus, **arbitrary unseen-panel simulation** comes from the embedding prior (`signed_pc1` + mass action), whereas higher-accuracy **directed regulatory simulation** relies on response-Jacobian extraction (hybridized via `hybrid_predict`).
+
 ---
 
 ## Local Perturbation Studio Space
@@ -190,12 +206,13 @@ cellgemma-plus/
 │   ├── probe_grn_in_weights.py           # Embedding/response geometry probes
 │   ├── race_embedding_vs_regulon.py      # Embedding prior vs DoRothEA prior race
 │   ├── build_embedding_cell.py           # CellSim operator + trace gate + validation
+│   ├── validate_cellsim_v2_ood.py        # GeneralCellSim arbitrary panels, LOO & cross-line OOD
 │   ├── head_to_head_embedding_cell.py    # Held-out sweep vs baselines
 │   ├── fair_head_to_head.py              # Same-split GPU head-to-head vs stock CellGemma
 │   ├── validate_cellsim_biology.py       # Negative controls, signed operator, cross-line
 │   ├── export_cellsim_model.py           # Export to HF TimeLordRaps/cellsim
 │   └── launch_space.py                   # Local Gradio Space launcher
-└── tests/                                # Pytest suite (585 unit & integration tests)
+└── tests/                                # Pytest suite (588 unit & integration tests)
 ```
 
 ---

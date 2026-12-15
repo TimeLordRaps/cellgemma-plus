@@ -26,6 +26,7 @@ from .calibrate import (
     safe_pearson,
     score_lfc_predictions,
 )
+from .general_cellsim import GeneralCellSim, PerturbationSpec
 from .biological_cell import (
     RegulatoryCell,
     build_regulatory_cell,
@@ -117,6 +118,8 @@ __all__ = [
     "CompositeHillMachine",
     "RegulatoryCell",
     "CalibratedResidualHybrid",
+    "GeneralCellSim",
+    "PerturbationSpec",
     "CellGemmaPlusEngine",
     "DEFAULT_ADAPTER_REPO",
     "ClinicalPerturbation",
