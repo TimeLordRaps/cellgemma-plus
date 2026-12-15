@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 BASE = Path(r"E:\models\benchmarks\pie_replogle")
 RAW = Path(__import__("os").environ.get(
-    "VERIFIER_RAW_CACHE", str(BASE / "unified_head_to_head_8192.json.raw_texts.json")))
+    "VERIFIER_RAW_CACHE", str(BASE / "verifier_trajectories.json")))
 SCORED = BASE / "pillar8192_full_scored.json"
 
 LINE_RE = re.compile(r"^\s*([A-Z][A-Z0-9\-]{1,19})\s*[:=]\s*(-?\d+\.?\d*)", re.M)
@@ -57,6 +57,16 @@ def main() -> None:
         print(f"no raw-text cache at {RAW}; run the Colab rerun first", flush=True)
         sys.exit(1)
     raw_cache = json.loads(RAW.read_text())
+    # Normalize both cache formats to {gene: [texts]}:
+    # - verifier notebook: {gene: {raw_texts: [...], lfc: [...]}}
+    # - run_pillar8192 raw cache: {gene: [texts]}
+    norm = {}
+    for g, v in raw_cache.items():
+        if isinstance(v, dict):
+            norm[g] = v.get("raw_texts", [])
+        elif isinstance(v, list):
+            norm[g] = v
+    raw_cache = norm
     scored = json.loads(SCORED.read_text())
     per_gene = scored["per_gene_pearson"]
 
